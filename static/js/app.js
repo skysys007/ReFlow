@@ -21,6 +21,7 @@ let venueState = {
 };
 
 document.addEventListener('DOMContentLoaded', () => {
+  syncThemeUI();
   setupDropZone();
   loadRankingsOverview();
   loadHomeTopVenues();
@@ -31,6 +32,36 @@ document.addEventListener('DOMContentLoaded', () => {
     if (e.key === 'Escape') closeModal();
   });
 });
+
+function isDarkMode() {
+  return document.documentElement.classList.contains('dark');
+}
+
+function syncThemeUI() {
+  const dark = isDarkMode();
+  const btn = document.getElementById('theme-toggle-btn');
+  const icon = document.getElementById('theme-toggle-icon');
+  if (btn) {
+    btn.setAttribute('title', dark ? 'Switch to light mode' : 'Switch to dark mode');
+    btn.setAttribute('aria-pressed', String(dark));
+  }
+  if (icon) {
+    icon.setAttribute('data-lucide', dark ? 'sun' : 'moon');
+    if (window.lucide) lucide.createIcons();
+  }
+  if (window.ReFlowNative && typeof window.ReFlowNative.setSystemBarTheme === 'function') {
+    try { window.ReFlowNative.setSystemBarTheme(dark); } catch (_) {}
+  }
+}
+
+function toggleTheme() {
+  const nextDark = !isDarkMode();
+  document.documentElement.classList.toggle('dark', nextDark);
+  try {
+    localStorage.setItem('reflow_theme', nextDark ? 'dark' : 'light');
+  } catch (_) {}
+  syncThemeUI();
+}
 
 function switchTab(tabId) {
   const tabs = ['discover', 'venues', 'evaluator', 'table', 'settings'];
@@ -470,8 +501,8 @@ function renderQuartileHistoryBars(historyObj) {
           const q = entry.q || '—';
           const sjr = entry.sjr !== null && entry.sjr !== undefined ? entry.sjr : null;
           const heightPx = sjr ? Math.max(12, Math.round((sjr / maxSjr) * 64)) : 10;
-          const barBg = yr === latestYr ? '#141314' : (q === 'Q1' ? '#2563eb' : '#d4d4d8');
-          const qStyle = q === 'Q1' ? 'color:#1e40af;font-weight:500;' : 'color:#5c5c5c;';
+          const barBg = yr === latestYr ? 'var(--text)' : (q === 'Q1' ? 'var(--status)' : 'var(--hairline)');
+          const qStyle = q === 'Q1' ? 'color:var(--status-text);font-weight:500;' : 'color:var(--text-muted);';
           return `
             <div class="flex flex-col items-center flex-1 min-w-[44px] gap-1" title="${yr}: ${q}, SJR ${sjr ?? 'N/A'}, Rank #${entry.rank ?? 'N/A'}">
               <span class="text-[11px] tabular-nums" style="${qStyle}">${escapeHtml(q)}</span>
@@ -505,7 +536,7 @@ function renderPaperCitationTrajectory(countsByYear) {
               <div class="flex flex-col items-center flex-1 min-w-[48px] gap-1">
                 <span class="text-[11px] font-medium text-[#141314] tabular-nums">${(c.cited_by_count || 0).toLocaleString()}</span>
                 <div class="w-full h-[60px] flex items-end justify-center">
-                  <div style="width:14px;height:${h}px;background:${isNow ? '#141314' : '#d4d4d8'};border-radius:4px 4px 2px 2px;"></div>
+                  <div style="width:14px;height:${h}px;background:${isNow ? 'var(--text)' : 'var(--hairline)'};border-radius:4px 4px 2px 2px;"></div>
                 </div>
                 <span class="text-[11px] text-[#5c5c5c] tabular-nums">${c.year}</span>
               </div>
@@ -576,7 +607,7 @@ function openPaperQualityModal(idx) {
               <span class="font-medium text-[#141314]">${venuePts} / 60</span>
             </div>
             <div class="h-2 bg-[#f4f3f4] rounded-full overflow-hidden">
-              <div style="width:${venuePct}%;height:100%;background:#141314;border-radius:9999px;"></div>
+              <div style="width:${venuePct}%;height:100%;background:var(--text);border-radius:9999px;"></div>
             </div>
           </div>
 

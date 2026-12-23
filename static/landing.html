@@ -4,11 +4,22 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ReFlow — Systematic Paper Discovery, Organization &amp; Review</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('reflow_theme');
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        if (saved === 'dark' || (!saved && prefersDark)) {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    })();
+  </script>
   <meta name="description" content="ReFlow is a systematic research workspace to find reliable papers, check venue credibility, and organize structured literature reviews." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400;500;600&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/landing.css" />
+  <link rel="stylesheet" href="/css/landing.css?v=2" />
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to main content</a>
@@ -34,6 +45,11 @@
       </nav>
 
       <div class="header-actions">
+        <button type="button" id="landing-theme-toggle" class="btn btn-ghost btn-sm" aria-label="Toggle dark mode" title="Toggle dark mode" style="padding: 0 10px;">
+          <svg id="landing-theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+          </svg>
+        </button>
         <a href="/" class="btn btn-ghost btn-sm">Open app</a>
         <a href="/" class="btn btn-primary btn-sm">Launch ReFlow</a>
       </div>
@@ -777,6 +793,6 @@
     </div>
   </footer>
 
-  <script src="/js/landing.js"></script>
+  <script src="/js/landing.js?v=2"></script>
 </body>
 </html>

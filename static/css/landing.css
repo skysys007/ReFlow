@@ -30,6 +30,103 @@
   --pad-bottom: 64px;
 }
 
+html.dark {
+  color-scheme: dark;
+  --bg: #0c0c0e;
+  --surface: #141417;
+  --surface-recommended: #1a1a20;
+  --surface-strong: #1e1e23;
+  --hairline: #2d2d34;
+  --hairline-soft: #222228;
+  --text: #f4f4f6;
+  --text-secondary: #b8b8c2;
+  --text-muted: #8b8b96;
+  --inverse-bg: #141417;
+  --inverse-text: #f4f4f6;
+  --action: #f4f4f6;
+  --action-hover: #dcdce2;
+  --status: #60a5fa;
+  --status-soft: rgba(96, 165, 250, 0.14);
+  --status-border: rgba(96, 165, 250, 0.30);
+  --status-text: #93c5fd;
+}
+
+html.dark ::selection {
+  background: rgba(244, 244, 246, 0.18);
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #35353d;
+}
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #4e4e59;
+}
+
+html.dark .site-header,
+html.dark .site-header.scrolled {
+  background: rgba(12, 12, 14, 0.90);
+}
+
+html.dark .brand svg rect {
+  fill: #f4f4f6;
+}
+html.dark .brand svg path {
+  stroke: #0c0c0e;
+}
+
+html.dark .btn-primary {
+  color: #0c0c0e;
+}
+
+html.dark .btn-secondary:hover {
+  border-color: #3f3f48;
+}
+
+html.dark .chrome-dots span {
+  background: #3f3f48;
+}
+html.dark .chrome-dots span:first-child {
+  background: #63636e;
+}
+
+html.dark .app-body,
+html.dark .mockup-card,
+html.dark .kv-panel,
+html.dark .pricing-card,
+html.dark .browser-frame,
+html.dark .browser-chrome {
+  background-color: var(--bg);
+}
+
+html.dark .app-topbar,
+html.dark .feature-frame,
+html.dark .step-card {
+  background-color: var(--surface);
+}
+
+html.dark .kv-panel-head,
+html.dark .browser-chrome {
+  background-color: #111114;
+}
+
+html.dark .bar-track {
+  background: #27272f;
+}
+
+html.dark .faq-trigger:hover {
+  color: #ffffff;
+}
+
+html.dark .closing {
+  background: #141417;
+  border-top: 1px solid var(--hairline-soft);
+}
+
+html.dark .closing .btn-primary {
+  background: #f4f4f6;
+  color: #0c0c0e;
+}
+
 *,
 *::before,
 *::after {

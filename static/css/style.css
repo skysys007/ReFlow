@@ -37,6 +37,131 @@
   --radius-pill: 9999px;
 }
 
+html.dark {
+  color-scheme: dark;
+  --bg: #0c0c0e;
+  --surface: #141417;
+  --surface-strong: #1e1e23;
+  --surface-inner: #111114;
+  --hairline: #2d2d34;
+  --hairline-soft: #222228;
+  --text: #f4f4f6;
+  --text-secondary: #b8b8c2;
+  --text-muted: #8b8b96;
+  --inverse-bg: #f4f4f6;
+  --inverse-text: #0c0c0e;
+  --action: #f4f4f6;
+  --action-hover: #dcdce2;
+
+  --status: #60a5fa;
+  --status-soft: rgba(96, 165, 250, 0.14);
+  --status-border: rgba(96, 165, 250, 0.30);
+  --status-text: #93c5fd;
+
+  --warn-bg: rgba(245, 158, 11, 0.14);
+  --warn-border: rgba(245, 158, 11, 0.32);
+  --warn-text: #fcd34d;
+  --danger-bg: rgba(239, 68, 68, 0.14);
+  --danger-border: rgba(239, 68, 68, 0.32);
+  --danger-text: #fca5a5;
+}
+
+html.dark ::selection {
+  background: rgba(244, 244, 246, 0.18);
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #35353d;
+}
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #4e4e59;
+}
+
+html.dark .app-header {
+  background: rgba(12, 12, 14, 0.90);
+}
+
+html.dark .app-header svg rect {
+  fill: var(--inverse-bg);
+}
+html.dark .app-header svg path {
+  stroke: var(--inverse-text);
+}
+
+html.dark .search-strip:focus-within,
+html.dark input[type="text"]:not(.search-bare):focus,
+html.dark input[type="number"]:not(.filter-year-input):focus,
+html.dark input[type="password"]:focus,
+html.dark select:focus,
+html.dark textarea:focus {
+  box-shadow: 0 0 0 3px rgba(244, 244, 246, 0.08);
+}
+
+html.dark select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+html.dark .q-badge-q2 {
+  background: rgba(96, 165, 250, 0.10);
+  border-color: rgba(96, 165, 250, 0.22);
+}
+
+html.dark .btn-pill-secondary:hover,
+html.dark .toggle-chip:hover {
+  border-color: #3f3f48;
+}
+
+html.dark .paper-card:hover {
+  border-color: #36363f;
+  box-shadow: 0 12px 32px -22px rgba(0, 0, 0, 0.55);
+}
+
+/* Dark mode mapping for Tailwind arbitrary color utilities used across HTML & JS templates */
+html.dark .bg-\[\#fcfcfd\] { background-color: var(--bg) !important; }
+html.dark .bg-\[\#fafafb\] { background-color: var(--surface-inner) !important; }
+html.dark .bg-\[\#f8f8fa\],
+html.dark .bg-\[\#f4f3f4\] { background-color: var(--surface) !important; }
+html.dark .bg-\[\#cfcfd4\],
+html.dark .bg-\[\#a8a8af\] { background-color: #464650 !important; }
+html.dark .bg-\[\#141314\] { background-color: var(--inverse-bg) !important; color: var(--inverse-text) !important; }
+html.dark .bg-\[\#2563eb\] { background-color: var(--status) !important; }
+html.dark .bg-\[\#fef9ec\] { background-color: var(--warn-bg) !important; }
+html.dark .bg-\[\#fef2f2\] { background-color: var(--danger-bg) !important; }
+html.dark .bg-\[\#2563eb\]\/\[0\.06\] { background-color: var(--status-soft) !important; }
+
+html.dark .text-\[\#141314\] { color: var(--text) !important; }
+html.dark .text-\[\#454545\] { color: var(--text-secondary) !important; }
+html.dark .text-\[\#5c5c5c\] { color: var(--text-muted) !important; }
+html.dark .text-\[\#8e8e96\],
+html.dark .text-\[\#a0a0a8\],
+html.dark .text-\[\#d4d4dc\] { color: #71717c !important; }
+html.dark .text-\[\#1e40af\] { color: var(--status-text) !important; }
+html.dark .text-\[\#854d0e\] { color: var(--warn-text) !important; }
+html.dark .text-\[\#991b1b\] { color: var(--danger-text) !important; }
+
+html.dark .border-\[\#e8e8ea\],
+html.dark .border-\[\#ececef\],
+html.dark .border-\[\#e0e0e4\] { border-color: var(--hairline-soft) !important; }
+html.dark .border-\[\#dddddd\],
+html.dark .border-\[\#c7c7cf\] { border-color: var(--hairline) !important; }
+html.dark .border-t-\[\#141314\] { border-top-color: var(--text) !important; }
+html.dark .border-\[\#ead7a3\] { border-color: var(--warn-border) !important; }
+html.dark .border-\[\#f3c8c8\] { border-color: var(--danger-border) !important; }
+html.dark .border-\[\#2563eb\]\/20 { border-color: var(--status-border) !important; }
+html.dark .divide-\[\#ececef\] > :not([hidden]) ~ :not([hidden]) { border-color: var(--hairline-soft) !important; }
+
+html.dark .hover\:bg-\[\#fafafb\]:hover { background-color: var(--surface) !important; }
+html.dark .hover\:bg-\[\#f4f3f4\]:hover { background-color: var(--surface-strong) !important; }
+html.dark .hover\:bg-\[\#fef2f2\]:hover { background-color: var(--danger-bg) !important; }
+html.dark .hover\:text-\[\#141314\]:hover { color: var(--text) !important; }
+html.dark .hover\:text-\[\#1e40af\]:hover { color: var(--status-text) !important; }
+html.dark .hover\:text-\[\#991b1b\]:hover { color: var(--danger-text) !important; }
+html.dark .hover\:border-\[\#141314\]:hover { border-color: var(--text) !important; }
+html.dark .hover\:border-\[\#ccccd2\]:hover { border-color: #3f3f48 !important; }
+html.dark .hover\:border-\[\#f3c8c8\]:hover { border-color: var(--danger-border) !important; }
+html.dark .decoration-\[\#d6d6dc\] { text-decoration-color: var(--hairline) !important; }
+html.dark .hover\:decoration-\[\#141314\]:hover { text-decoration-color: var(--text) !important; }
+
 *, *::before, *::after { box-sizing: border-box; }
 
 html {

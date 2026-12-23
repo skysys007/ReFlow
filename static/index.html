@@ -4,6 +4,17 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ReFlow — Systematic Paper Discovery, Organization &amp; Review</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('reflow_theme');
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        if (saved === 'dark' || (!saved && prefersDark)) {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    })();
+  </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
@@ -19,7 +30,7 @@
   </script>
   <script src="https://unpkg.com/lucide@latest"></script>
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-  <link rel="stylesheet" href="/css/style.css?v=5">
+  <link rel="stylesheet" href="/css/style.css?v=6">
 </head>
 <body class="flex flex-col bg-[#fcfcfd] text-[#141314]">
 
@@ -54,6 +65,9 @@
 
       <div class="flex items-center gap-2 shrink-0">
         <a href="/landing.html" class="btn-pill-secondary !h-9 !px-4 !text-[13px] hidden md:inline-flex">Overview</a>
+        <button id="theme-toggle-btn" type="button" onclick="toggleTheme()" title="Toggle dark mode" aria-label="Toggle dark mode" class="nav-icon-btn">
+          <i id="theme-toggle-icon" data-lucide="moon" class="w-4 h-4"></i>
+        </button>
         <button id="tab-settings-btn" onclick="switchTab('settings')" title="API & Export Settings" aria-label="Settings" class="nav-icon-btn">
           <i data-lucide="settings" class="w-4 h-4"></i>
         </button>
@@ -688,7 +702,7 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=9"></script>
+  <script src="/js/app.js?v=10"></script>
   <script>lucide.createIcons();</script>
 </body>
 </html>
