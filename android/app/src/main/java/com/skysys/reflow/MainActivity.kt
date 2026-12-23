@@ -85,6 +85,7 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState)
         } else {
+            webView.clearCache(true)
             loadServerUrl()
         }
     }
@@ -101,6 +102,7 @@ class MainActivity : AppCompatActivity() {
         swipeRefresh.setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
         swipeRefresh.setOnRefreshListener {
             mainFrameFailed = false
+            webView.clearCache(true)
             webView.reload()
         }
     }
@@ -122,7 +124,7 @@ class MainActivity : AppCompatActivity() {
             builtInZoomControls = true
             displayZoomControls = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            cacheMode = WebSettings.LOAD_DEFAULT
+            cacheMode = WebSettings.LOAD_NO_CACHE
         }
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
