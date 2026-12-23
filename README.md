@@ -1,7 +1,7 @@
 # ReFlow 📚
 
-> **Research Paper Discovery, Scopus Rankings, Quartiles & Quality Intelligence**  
-> Find research papers across scholarly databases and immediately evaluate their quality using official **SCImago Journal & Country Rank (1999–2025)** quartiles, **Scopus index rankings**, **CORE 2026** conference tiers, **CWTS Core / DOAJ / MEDLINE / FT50** lists, **FWCI**, citation percentiles, and safety checks — integrated with an editable Literature Review builder.
+> **Find, Evaluate, Store & Document Research Papers**  
+> ReFlow is a local-first workspace to **find and store research papers** and **document them** in a structured Literature Review. Search across scholarly databases, evaluate venue and paper quality using official **SCImago Journal & Country Rank (1999–2025)** quartiles, **Scopus index rankings**, **CORE 2026** conference tiers, **CWTS Core / DOAJ / MEDLINE / FT50** lists, **FWCI**, citation percentiles, and safety checks, and save key findings directly into an editable Literature Review table (synced to CSV/Excel).
 
 ---
 
