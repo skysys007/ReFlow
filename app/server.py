@@ -220,23 +220,35 @@ def discover_papers(
             idx, item = indexed_item
             paper = item["paper"]
             quality = item["quality"]
-            rel_pts = max(0.0, 45.0 - idx * 1.1)
+            rel_pts = max(0.0, 40.0 - idx * 1.0)
             q_val = quality.get("quality_score")
-            q_pts = (float(q_val) * 0.45) if q_val is not None else 10.0
+            q_pts = (float(q_val) * 0.50) if q_val is not None else 8.0
             bonus = 0.0
             if (paper.get("abstract") or "").strip():
                 bonus += 6.0
             if paper.get("author") and paper.get("author") != "Unknown Authors":
                 bonus += 3.0
             if (quality.get("scopus") or {}).get("is_indexed"):
-                bonus += 4.0
+                bonus += 5.0
             if (quality.get("core_conference") or {}).get("rank") in ("A*", "A"):
+                bonus += 8.0
+            try:
+                yr = int(paper.get("year") or 0)
+            except (TypeError, ValueError):
+                yr = 0
+            if yr >= 2020:
                 bonus += 6.0
+            elif yr >= 2015:
+                bonus += 3.0
+            cites = int(paper.get("cited_by_count") or 0)
+            if (quality.get("scimago") or {}).get("best_quartile") in (None, "Unranked") and not (quality.get("core_conference") or {}).get("rank"):
+                if cites < 5:
+                    bonus -= 14.0
             if quality.get("is_preprint"):
                 bonus -= 6.0
             if paper.get("is_retracted"):
                 bonus -= 50.0
-            return (rel_pts + q_pts + bonus, paper.get("cited_by_count", 0))
+            return (rel_pts + q_pts + bonus, cites)
 
         enriched = [
             item for _, item in sorted(enumerate(enriched), key=_recommended_score, reverse=True)

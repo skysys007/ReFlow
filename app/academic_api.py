@@ -556,6 +556,25 @@ def search_papers(
     if oa_res.get("results"):
         return oa_res
 
+    # If a niche query returned zero results under core_only in auto mode, retry across all OpenAlex sources
+    if core_only and provider == "auto" and not oa_res.get("error"):
+        broad_res = search_openalex_works(
+            query=query,
+            year_from=year_from,
+            year_to=year_to,
+            open_access_only=open_access_only,
+            exclude_preprints=exclude_preprints,
+            core_only=False,
+            sort_by=sort_by,
+            page=page,
+            per_page=per_page,
+        )
+        if broad_res.get("results"):
+            broad_res["fallback_from"] = "core_empty"
+            return broad_res
+        if broad_res.get("error"):
+            oa_res = broad_res
+
     # Fallback cleanly to Crossref if OpenAlex rate-limits or returns empty on an obscure query
     if oa_res.get("error") or provider == "auto":
         cr_res = search_crossref_works(query, year_from=year_from, year_to=year_to, sort_by=sort_by, page=page, per_page=per_page)
