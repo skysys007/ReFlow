@@ -8,3 +8,4 @@ pydantic
 pypdf
 google-genai
 beautifulsoup4
+pillow
