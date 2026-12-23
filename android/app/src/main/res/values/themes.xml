@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.ReFlow" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">@color/reflow_ink</item>
+        <item name="colorOnPrimary">@color/reflow_bg</item>
+        <item name="android:colorBackground">@color/reflow_bg</item>
+        <item name="android:statusBarColor">@color/reflow_bg</item>
+        <item name="android:navigationBarColor">@color/reflow_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

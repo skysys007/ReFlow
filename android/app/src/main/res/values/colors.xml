@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="reflow_bg">#FCFCFD</color>
+    <color name="reflow_surface">#FAFAFB</color>
+    <color name="reflow_ink">#141314</color>
+    <color name="reflow_muted">#5C5C5C</color>
+    <color name="reflow_border">#E8E8EA</color>
+</resources>

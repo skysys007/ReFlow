@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">ReFlow</string>
+    <string name="error_title">Could not connect to ReFlow</string>
+    <string name="error_body">Check your internet connection or wait a moment if the free Render server is waking up (30–60s).</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_server_url">Server URL</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+</resources>
