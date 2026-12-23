@@ -1,16 +1,17 @@
 # ReFlow
 
-> **Find, Evaluate, Store & Document Research Papers**  
-> ReFlow is a local-first workspace to **find and store research papers** and **document them** in a structured Literature Review. Search across scholarly databases, evaluate venue and paper quality using official **SCImago Journal & Country Rank (1999–2025)** quartiles, **Scopus index rankings**, **CORE 2026** conference tiers, **CWTS Core / DOAJ / MEDLINE / FT50** lists, **FWCI**, citation percentiles, and safety checks, and save key findings directly into an editable Literature Review table (synced to CSV/Excel).
+> **A Systematic Workspace to Find, Organize & Review Research Papers**  
+> ReFlow is a local-first workspace for a systematic approach to research: **find reliable papers**, verify venue credibility, and **organize and document them** in a structured Literature Review. Search across scholarly databases (with peer-reviewed, relevant papers surfaced first by default), inspect **SCImago Journal & Country Rank (1999–2025)** quartiles, **Scopus index status**, **CORE 2026** conference tiers, **CWTS Core / DOAJ / MEDLINE / FT50** lists, **FWCI**, citation percentiles, and safety checks, and save key findings directly into an editable Literature Review table synced to CSV/Excel.
 
 ---
 
 ## Features
 
-1. **Find & Rank Research Papers (`Find Papers` tab)**:
+1. **Find & Review Research Papers (`Find Papers` tab)**:
    - Search by keywords, topic, paper title, author, or paste a DOI directly.
-   - Multi-provider discovery via **OpenAlex** (with automatic fallback to **Crossref**, plus dedicated **arXiv** mode).
-   - Filter by **Quartile / CORE Tier** (`Q1`–`Q4`, `CORE A*`–`C`), **Scopus Indexed Only**, **Open Access Only**, **Exclude Preprints**, **CWTS Core**, and **Year Range**, and sort by Relevance, Quality Score, Citations, FWCI, or Newest.
+   - Multi-provider discovery via **OpenAlex** (with automatic fallback to **Crossref** using bibliographic journal/conference article filtering, plus dedicated **arXiv** mode).
+   - Default **Recommended** sorting balances search relevance with peer-reviewed quality (filtering out errata, letters, editorials, and retractions), while still letting you sort by Relevance, Quality Score, Citations, FWCI, or Newest.
+   - Filter by **Quartile / CORE Tier** (`Q1`–`Q4`, `CORE A*`–`C`), **Scopus Indexed Only**, **Open Access Only**, **Exclude Preprints**, **CWTS Core**, and **Year Range**.
    - Each paper displays:
      - **Composite Quality Score (`0–100`)** split transparently into **Venue Prestige (`0–60`)** and **Paper Impact (`0–40`)**
      - **SCImago Quartiles**: Official `Q1–Q4` best quartile, per-subject category quartiles, SJR score, journal H-index, and 2015–2025 quartile & SJR history

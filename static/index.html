@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ReFlow — Research Paper Discovery &amp; Quality Intelligence</title>
+  <title>ReFlow — Systematic Paper Discovery, Organization &amp; Review</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
@@ -65,7 +65,7 @@
   <main class="flex-1 w-full max-w-[1248px] mx-auto px-6 py-12 md:py-16">
 
     <!-- ============================================================ -->
-    <!-- TAB 1: FIND & RANK RESEARCH PAPERS                           -->
+    <!-- TAB 1: FIND, ORGANIZE & REVIEW PAPERS                        -->
     <!-- ============================================================ -->
     <section id="tab-discover" class="space-y-12">
 
@@ -73,10 +73,10 @@
       <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] gap-10 lg:gap-14 items-start">
         <div class="space-y-6">
           <h1 class="font-display text-[48px] sm:text-[60px] font-medium text-[#141314] leading-[1.02] tracking-[-0.032em]">
-            Rank papers<br />with real clarity
+            Find, organize &amp;<br />review papers
           </h1>
           <p class="text-[17px] text-[#454545] leading-[1.55] max-w-[44ch]">
-            Search OpenAlex, Crossref, or arXiv and inspect SCImago quartiles, Scopus coverage, CORE 2026 tiers, and citation percentiles in one workspace.
+            A systematic workspace to discover reliable research papers, verify venue credibility, and organize structured literature reviews.
           </p>
 
           <!-- Landing-page style metrics row -->
@@ -108,7 +108,7 @@
               <span class="w-2 h-2 rounded-full bg-[#cfcfd4]"></span>
               <span class="w-2 h-2 rounded-full bg-[#cfcfd4]"></span>
             </div>
-            <span class="hidden sm:inline text-[11px] text-[#5c5c5c] bg-[#fcfcfd] border border-[#e8e8ea] rounded-full px-3 py-0.5">Find &amp; Rank Papers</span>
+            <span class="hidden sm:inline text-[11px] text-[#5c5c5c] bg-[#fcfcfd] border border-[#e8e8ea] rounded-full px-3 py-0.5">Find Papers</span>
             <span id="rankings-meta-pill" class="status-pill !h-[20px] !text-[10.5px] !px-2">
               <span class="dot"></span><span>Index ready</span>
             </span>
@@ -124,7 +124,7 @@
                 placeholder="Topic, title, author, or DOI (e.g. 10.1038/s41586-020-2649-2)"
               >
               <button type="submit" id="discover-search-btn" class="btn-pill-primary !h-9 !px-5 !text-[13px] shrink-0">
-                Find &amp; Rank
+                Search Papers
               </button>
             </form>
 
@@ -149,6 +149,7 @@
               </select>
 
               <select id="filter-sort" onchange="applyDiscoverFilters()" aria-label="Sort by" class="h-9 rounded-lg px-2.5 text-[12px] font-medium">
+                <option value="recommended" selected>Recommended</option>
                 <option value="relevance">Relevance</option>
                 <option value="quality">Quality Score</option>
                 <option value="citations">Most Cited</option>
@@ -223,7 +224,7 @@
       <!-- Loading Indicator -->
       <div id="discover-loading" class="hidden inset-stage text-center py-14 space-y-3">
         <div class="w-8 h-8 border-2 border-[#dddddd] border-t-[#141314] rounded-full animate-spin mx-auto"></div>
-        <p class="text-sm font-medium text-[#141314]">Ranking scholarly papers against SCImago, Scopus &amp; CORE...</p>
+        <p class="text-sm font-medium text-[#141314]">Finding relevant papers and checking venue credibility...</p>
         <p class="text-xs text-[#5c5c5c]">Resolving ISSNs, active coverage, quartiles, and citation percentiles</p>
       </div>
 

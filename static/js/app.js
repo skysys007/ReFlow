@@ -119,7 +119,7 @@ async function loadHomeTopVenues() {
 }
 
 // =========================================================================
-// TAB 1: FIND & RANK PAPERS
+// TAB 1: FIND, ORGANIZE & REVIEW PAPERS
 // =========================================================================
 
 function runQuickQuery(query) {
@@ -242,7 +242,7 @@ function renderDiscoverResults(data) {
 
   summaryBar.classList.remove('hidden');
   document.getElementById('discover-result-count').textContent =
-    `${results.length} enriched result${results.length === 1 ? '' : 's'} of ${Number(data.total_remote || 0).toLocaleString()}`;
+    `${results.length} paper${results.length === 1 ? '' : 's'} of ${Number(data.total_remote || 0).toLocaleString()}`;
   document.getElementById('discover-provider-pill').textContent =
     `${(data.provider || 'openalex').toUpperCase()}` + (data.fallback_from ? ' fallback' : '');
 

@@ -243,6 +243,19 @@ def search_crossref(query_or_doi: str) -> dict:
     return {}
 
 
+_NOISY_TITLE_RE = re.compile(
+    r"^\s*(correction(\s+to)?|corrigendum|erratum|author correction|publisher correction|retraction(\s+note|\s+of)?|withdrawn|fig\.?\s*\d+|table\s+\d+|cover\s+image|front\s+cover|back\s+cover|issue\s+information)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_noisy_title(title: str) -> bool:
+    t = (title or "").strip()
+    if len(t) < 6:
+        return True
+    return bool(_NOISY_TITLE_RE.match(t))
+
+
 def search_crossref_works(
     query: str,
     year_from: Optional[int] = None,
@@ -251,18 +264,19 @@ def search_crossref_works(
     page: int = 1,
     per_page: int = 20,
 ) -> dict:
+    # Over-fetch slightly so filtering out corrections/stubs still fills the page
+    fetch_rows = min(50, max(per_page + 10, 25))
     params = {
-        "query": query,
-        "rows": per_page,
+        "query.bibliographic": query,
+        "rows": fetch_rows,
         "offset": max(0, (page - 1) * per_page),
     }
-    filters = []
+    filters = ["type:journal-article", "type:proceedings-article"]
     if year_from:
         filters.append(f"from-pub-date:{year_from}-01-01")
     if year_to:
         filters.append(f"until-pub-date:{year_to}-12-31")
-    if filters:
-        params["filter"] = ",".join(filters)
+    params["filter"] = ",".join(filters)
 
     if sort_by == "citations":
         params["sort"] = "is-referenced-by-count"
@@ -270,6 +284,8 @@ def search_crossref_works(
     elif sort_by == "newest":
         params["sort"] = "published"
         params["order"] = "desc"
+    else:
+        params["sort"] = "relevance"
 
     cache_key = f"cr_search:{urllib.parse.urlencode(sorted(params.items()))}"
     cached = _cache_get(cache_key)
@@ -281,7 +297,8 @@ def search_crossref_works(
         resp = requests.get("https://api.crossref.org/works", params=params, headers=HEADERS, timeout=20)
         if resp.status_code == 200:
             msg = resp.json().get("message", {})
-            items = [_format_crossref_work(it) for it in msg.get("items", [])]
+            raw_items = [_format_crossref_work(it) for it in msg.get("items", [])]
+            items = [it for it in raw_items if not _is_noisy_title(it.get("title", ""))][:per_page]
             res = {
                 "provider": "crossref",
                 "total": msg.get("total-results", len(items)),
@@ -416,7 +433,14 @@ def search_openalex_works(
     page: int = 1,
     per_page: int = 20,
 ) -> dict:
-    filters = ["type:!paratext"]
+    filters = [
+        "type:!paratext",
+        "type:!erratum",
+        "type:!letter",
+        "type:!editorial",
+        "type:!retraction",
+        "is_retracted:false",
+    ]
     if year_from and year_to:
         filters.append(f"publication_year:{year_from}-{year_to}")
     elif year_from:

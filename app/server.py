@@ -112,19 +112,20 @@ def discover_papers(
     open_access_only: bool = Query(False),
     exclude_preprints: bool = Query(False),
     core_only: bool = Query(False),
-    sort_by: str = Query("relevance"),
+    sort_by: str = Query("recommended"),
     page: int = Query(1, ge=1, le=50),
     per_page: int = Query(20, ge=1, le=50),
 ):
     """
-    Searches for research papers and enriches every result with authoritative
-    SCImago Quartiles, Scopus index rankings, CORE conference tiers, CWTS/DOAJ lists,
-    FWCI, citation percentiles, and composite quality scoring.
+    Searches for research papers and enriches every result with venue credibility
+    (SCImago Quartiles, Scopus coverage, CORE conference tiers, CWTS/DOAJ lists),
+    citation context, and structured metadata for systematic literature reviews.
     """
     has_post_filter = (quartile and quartile != "all") or scopus_only
-    fetch_size = min(40, max(per_page, 35)) if (has_post_filter or sort_by == "quality") else per_page
+    needs_rerank = sort_by in ("recommended", "quality")
+    fetch_size = min(40, max(per_page, 35)) if (has_post_filter or needs_rerank) else per_page
 
-    api_sort = "relevance" if sort_by == "quality" else sort_by
+    api_sort = "relevance" if needs_rerank else sort_by
     raw = search_papers(
         query=q,
         provider=provider,
@@ -212,6 +213,34 @@ def discover_papers(
             ),
             reverse=True,
         )
+    elif sort_by == "recommended":
+        # Balanced default: keep search relevance primary while surfacing strong,
+        # peer-reviewed papers with abstracts and complete metadata.
+        def _recommended_score(indexed_item):
+            idx, item = indexed_item
+            paper = item["paper"]
+            quality = item["quality"]
+            rel_pts = max(0.0, 45.0 - idx * 1.1)
+            q_val = quality.get("quality_score")
+            q_pts = (float(q_val) * 0.45) if q_val is not None else 10.0
+            bonus = 0.0
+            if (paper.get("abstract") or "").strip():
+                bonus += 6.0
+            if paper.get("author") and paper.get("author") != "Unknown Authors":
+                bonus += 3.0
+            if (quality.get("scopus") or {}).get("is_indexed"):
+                bonus += 4.0
+            if (quality.get("core_conference") or {}).get("rank") in ("A*", "A"):
+                bonus += 6.0
+            if quality.get("is_preprint"):
+                bonus -= 6.0
+            if paper.get("is_retracted"):
+                bonus -= 50.0
+            return (rel_pts + q_pts + bonus, paper.get("cited_by_count", 0))
+
+        enriched = [
+            item for _, item in sorted(enumerate(enriched), key=_recommended_score, reverse=True)
+        ]
 
     return {
         "success": True,
@@ -223,7 +252,7 @@ def discover_papers(
         "page": page,
         "per_page": per_page,
         "summary": summary,
-        "results": enriched[:per_page] if has_post_filter else enriched,
+        "results": enriched[:per_page] if (has_post_filter or needs_rerank) else enriched,
     }
 
 
