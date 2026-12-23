@@ -234,7 +234,7 @@ async function executePaperSearch() {
     renderDiscoverResults(data);
   } catch (err) {
     document.getElementById('discover-results-list').innerHTML = `
-      <div class="glass-panel p-6 rounded-2xl border border-rose-500/40 text-rose-300 text-sm">
+      <div class="framed-panel p-6 border border-[#f3c8c8] bg-[#fef2f2] text-[#991b1b] text-sm">
         Error searching papers: ${escapeHtml(err.message)}
       </div>
     `;
@@ -866,7 +866,7 @@ async function loadVenues(offset = 0) {
   });
 
   const tbody = document.getElementById('venues-table-body');
-  tbody.innerHTML = '<tr><td colspan="9" class="p-8 text-center text-slate-400">Querying local SCImago / Scopus catalog...</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="9" class="p-8 text-center text-[#5c5c5c]">Querying local SCImago / Scopus catalog...</td></tr>';
 
   try {
     const resp = await fetch(`/api/venues/search?${params.toString()}`);
@@ -882,7 +882,7 @@ async function loadVenues(offset = 0) {
     document.getElementById('venue-page-label').textContent = `Showing ${startIdx.toLocaleString()}–${endIdx.toLocaleString()} of ${venueState.total.toLocaleString()}`;
 
     if (!venues.length) {
-      tbody.innerHTML = '<tr><td colspan="9" class="p-8 text-center text-slate-500">No venues matched those filters.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="9" class="p-8 text-center text-[#5c5c5c]">No venues matched those filters.</td></tr>';
       return;
     }
 
@@ -913,7 +913,7 @@ async function loadVenues(offset = 0) {
       `;
     }).join('');
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="9" class="p-8 text-center text-rose-400">Error: ${escapeHtml(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="p-8 text-center text-[#991b1b]">Error: ${escapeHtml(err.message)}</td></tr>`;
   }
 }
 
@@ -1076,29 +1076,16 @@ function renderEvaluationReport(data) {
   const credScoreEl = document.getElementById('eval-credibility-score');
   credScoreEl.textContent = evalData.credibility_score || 'Evaluation Complete';
   const badgeBox = document.getElementById('credibility-badge-box');
-  badgeBox.className = 'p-4 rounded-xl border bg-slate-900/90 text-right min-w-[240px]';
-  if (evalData.credibility_badge === 'success') {
-    credScoreEl.className = 'text-base font-bold mt-0.5 text-emerald-400';
-    badgeBox.classList.add('border-emerald-500/40');
-  } else if (evalData.credibility_badge === 'primary') {
-    credScoreEl.className = 'text-base font-bold mt-0.5 text-blue-400';
-    badgeBox.classList.add('border-blue-500/40');
-  } else if (evalData.credibility_badge === 'warning') {
-    credScoreEl.className = 'text-base font-bold mt-0.5 text-amber-400';
-    badgeBox.classList.add('border-amber-500/40');
-  } else {
-    credScoreEl.className = 'text-base font-bold mt-0.5 text-rose-400';
-    badgeBox.classList.add('border-rose-500/40');
-  }
+  const badgeTone = getScoreColorClasses(evalData.credibility_points, evalData.credibility_badge);
+  badgeBox.className = `score-inset border min-w-[220px] ${badgeTone.bg} ${badgeTone.border}`;
+  credScoreEl.className = `text-base font-medium mt-0.5 ${badgeTone.text}`;
   const coreLabel = evalData.core_conference ? ` • CORE ${evalData.core_conference.rank}` : '';
   document.getElementById('eval-quartile-badge').textContent =
     `SCImago: ${scimago.best_quartile || 'Unranked'}${coreLabel} • Score: ${evalData.credibility_points || 0}/100`;
 
   // 1. Scopus
   document.getElementById('scopus-status-pill').textContent = scopus.is_indexed ? 'INDEXED' : (scopus.discontinued ? 'ENDED' : 'NOT LISTED');
-  document.getElementById('scopus-status-pill').className = scopus.is_indexed
-    ? 'text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-    : 'text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400';
+  document.getElementById('scopus-status-pill').className = scopus.is_indexed ? 'status-pill' : 'neutral-pill';
   document.getElementById('scopus-status-text').textContent = scopus.status || 'N/A';
   document.getElementById('scopus-rank-text').textContent = scopus.rank
     ? `#${scopus.rank.toLocaleString()} / ${Number(scopus.total_ranked || 32193).toLocaleString()} (${scopus.percentile}th pct)`
@@ -1110,9 +1097,7 @@ function renderEvaluationReport(data) {
 
   // 2. WoS / CWTS
   document.getElementById('wos-status-pill').textContent = wos.is_indexed ? 'CWTS CORE' : 'OTHER / CHECK';
-  document.getElementById('wos-status-pill').className = wos.is_indexed
-    ? 'text-xs font-semibold px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-400 border border-cyan-500/30'
-    : 'text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400';
+  document.getElementById('wos-status-pill').className = wos.is_indexed ? 'status-pill' : 'neutral-pill';
   document.getElementById('wos-status-text').textContent = wos.status || 'N/A';
   document.getElementById('wos-if-text').textContent = wos.impact_factor_proxy ?? 'N/A';
   document.getElementById('wos-oa-text').textContent = wos.in_doaj ? 'Yes (DOAJ Verified)' : (wos.is_open_access ? 'Open Access' : 'Subscription / Hybrid');
@@ -1121,7 +1106,7 @@ function renderEvaluationReport(data) {
 
   // 3. SCImago
   document.getElementById('scimago-status-pill').textContent = scimago.best_quartile || 'UNRANKED';
-  document.getElementById('scimago-status-pill').className = 'text-xs font-semibold px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30';
+  document.getElementById('scimago-status-pill').className = `inline-flex items-center px-2.5 h-6 rounded-full text-[11px] font-medium ${getQuartileBadgeClass(scimago.best_quartile || 'Unranked', null, false)}`;
   document.getElementById('scimago-quartile-text').textContent = scimago.best_quartile || 'Unranked';
   document.getElementById('scimago-hindex-text').textContent = scimago.h_index ?? 'N/A';
   document.getElementById('scimago-sjr-text').textContent = scimago.sjr ?? 'N/A';
@@ -1301,8 +1286,8 @@ function renderLiteratureTable(papers) {
         <td class="py-3.5 px-3.5 text-[#454545] max-w-[190px]"><div class="line-clamp-3 text-[12px] leading-relaxed">${escapeHtml(p.relevance || '—')}</div></td>
         <td class="py-3.5 px-3.5 text-right whitespace-nowrap">
           <div class="inline-flex items-center gap-1">
-            <button onclick="viewPaperDetails(${p.id})" title="View Full Report" class="w-7 h-7 rounded-full border border-[#e0e0e4] bg-white hover:bg-[#f4f3f4] inline-flex items-center justify-center text-[#454545] hover:text-[#141314] transition"><i data-lucide="eye" class="w-3.5 h-3.5"></i></button>
-            <button onclick="deletePaperRow(${p.id})" title="Delete Row" class="w-7 h-7 rounded-full border border-[#e0e0e4] bg-white hover:bg-[#fef2f2] hover:border-[#f3c8c8] inline-flex items-center justify-center text-[#5c5c5c] hover:text-[#991b1b] transition"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+            <button onclick="viewPaperDetails(${p.id})" title="View Full Report" class="w-7 h-7 rounded-full border border-[#e0e0e4] bg-[#fcfcfd] hover:bg-[#f4f3f4] inline-flex items-center justify-center text-[#454545] hover:text-[#141314] transition"><i data-lucide="eye" class="w-3.5 h-3.5"></i></button>
+            <button onclick="deletePaperRow(${p.id})" title="Delete Row" class="w-7 h-7 rounded-full border border-[#e0e0e4] bg-[#fcfcfd] hover:bg-[#fef2f2] hover:border-[#f3c8c8] inline-flex items-center justify-center text-[#5c5c5c] hover:text-[#991b1b] transition"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
           </div>
         </td>
       </tr>

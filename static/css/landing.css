@@ -32,19 +32,19 @@
 
 html.dark {
   color-scheme: dark;
-  --bg: #0c0c0e;
-  --surface: #141417;
-  --surface-recommended: #1a1a20;
-  --surface-strong: #1e1e23;
-  --hairline: #2d2d34;
-  --hairline-soft: #222228;
+  --bg: #0a0a0c;
+  --surface: #131317;
+  --surface-recommended: #1a1a21;
+  --surface-strong: #1e1e24;
+  --hairline: #2e2e36;
+  --hairline-soft: #222229;
   --text: #f4f4f6;
-  --text-secondary: #b8b8c2;
-  --text-muted: #8b8b96;
-  --inverse-bg: #141417;
+  --text-secondary: #c0c0ca;
+  --text-muted: #8e8e9a;
+  --inverse-bg: #131317;
   --inverse-text: #f4f4f6;
   --action: #f4f4f6;
-  --action-hover: #dcdce2;
+  --action-hover: #e2e2e8;
   --status: #60a5fa;
   --status-soft: rgba(96, 165, 250, 0.14);
   --status-border: rgba(96, 165, 250, 0.30);
@@ -52,61 +52,71 @@ html.dark {
 }
 
 html.dark ::selection {
-  background: rgba(244, 244, 246, 0.18);
+  background: rgba(244, 244, 246, 0.20);
 }
 
 html.dark ::-webkit-scrollbar-thumb {
-  background: #35353d;
+  background: #35353e;
 }
 html.dark ::-webkit-scrollbar-thumb:hover {
-  background: #4e4e59;
+  background: #4e4e5a;
 }
 
 html.dark .site-header,
 html.dark .site-header.scrolled {
-  background: rgba(12, 12, 14, 0.90);
+  background: rgba(10, 10, 12, 0.88);
 }
 
 html.dark .brand svg rect {
   fill: #f4f4f6;
 }
 html.dark .brand svg path {
-  stroke: #0c0c0e;
+  stroke: #0a0a0c;
 }
 
 html.dark .btn-primary {
-  color: #0c0c0e;
+  color: #0a0a0c;
 }
 
+html.dark .btn-secondary {
+  background: #131318;
+}
 html.dark .btn-secondary:hover {
-  border-color: #3f3f48;
+  background: var(--surface-strong);
+  border-color: #42424d;
+}
+
+html.dark .menu-btn,
+html.dark .mobile-drawer {
+  background: #111115;
 }
 
 html.dark .chrome-dots span {
-  background: #3f3f48;
+  background: #35353e;
 }
 html.dark .chrome-dots span:first-child {
-  background: #63636e;
+  background: #636370;
 }
 
 html.dark .app-body,
 html.dark .mockup-card,
 html.dark .kv-panel,
 html.dark .pricing-card,
-html.dark .browser-frame,
-html.dark .browser-chrome {
-  background-color: var(--bg);
+html.dark .browser-frame {
+  background-color: #111115;
+  border-color: var(--hairline-soft);
 }
 
 html.dark .app-topbar,
 html.dark .feature-frame,
 html.dark .step-card {
   background-color: var(--surface);
+  border-color: #1d1d24;
 }
 
 html.dark .kv-panel-head,
 html.dark .browser-chrome {
-  background-color: #111114;
+  background-color: #0f0f12;
 }
 
 html.dark .bar-track {
@@ -118,13 +128,13 @@ html.dark .faq-trigger:hover {
 }
 
 html.dark .closing {
-  background: #141417;
+  background: #131317;
   border-top: 1px solid var(--hairline-soft);
 }
 
 html.dark .closing .btn-primary {
   background: #f4f4f6;
-  color: #0c0c0e;
+  color: #0a0a0c;
 }
 
 *,

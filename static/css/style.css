@@ -39,46 +39,54 @@
 
 html.dark {
   color-scheme: dark;
-  --bg: #0c0c0e;
-  --surface: #141417;
-  --surface-strong: #1e1e23;
-  --surface-inner: #111114;
-  --hairline: #2d2d34;
-  --hairline-soft: #222228;
+  --bg: #0a0a0c;
+  --surface: #131317;
+  --surface-strong: #1e1e24;
+  --surface-inner: #0f0f12;
+  --hairline: #2e2e36;
+  --hairline-soft: #222229;
   --text: #f4f4f6;
-  --text-secondary: #b8b8c2;
-  --text-muted: #8b8b96;
+  --text-secondary: #c0c0ca;
+  --text-muted: #8e8e9a;
   --inverse-bg: #f4f4f6;
-  --inverse-text: #0c0c0e;
+  --inverse-text: #0a0a0c;
   --action: #f4f4f6;
-  --action-hover: #dcdce2;
+  --action-hover: #e2e2e8;
 
   --status: #60a5fa;
   --status-soft: rgba(96, 165, 250, 0.14);
   --status-border: rgba(96, 165, 250, 0.30);
   --status-text: #93c5fd;
 
-  --warn-bg: rgba(245, 158, 11, 0.14);
-  --warn-border: rgba(245, 158, 11, 0.32);
+  --warn-bg: rgba(245, 158, 11, 0.13);
+  --warn-border: rgba(245, 158, 11, 0.30);
   --warn-text: #fcd34d;
-  --danger-bg: rgba(239, 68, 68, 0.14);
-  --danger-border: rgba(239, 68, 68, 0.32);
+  --danger-bg: rgba(239, 68, 68, 0.13);
+  --danger-border: rgba(239, 68, 68, 0.30);
   --danger-text: #fca5a5;
 }
 
+html.dark body,
+html.dark .app-header,
+html.dark .paper-card,
+html.dark .framed-panel,
+html.dark .inset-stage {
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
 html.dark ::selection {
-  background: rgba(244, 244, 246, 0.18);
+  background: rgba(244, 244, 246, 0.20);
 }
 
 html.dark ::-webkit-scrollbar-thumb {
-  background: #35353d;
+  background: #35353e;
 }
 html.dark ::-webkit-scrollbar-thumb:hover {
-  background: #4e4e59;
+  background: #4e4e5a;
 }
 
 html.dark .app-header {
-  background: rgba(12, 12, 14, 0.90);
+  background: rgba(10, 10, 12, 0.88);
 }
 
 html.dark .app-header .brand-mark rect {
@@ -86,6 +94,31 @@ html.dark .app-header .brand-mark rect {
 }
 html.dark .app-header .brand-mark path {
   stroke: var(--inverse-text);
+}
+
+html.dark .inset-stage {
+  border: 1px solid #1d1d24;
+}
+
+html.dark .framed-panel,
+html.dark .paper-card {
+  background: #111115;
+  border-color: var(--hairline-soft);
+  box-shadow: 0 12px 32px -22px rgba(0, 0, 0, 0.65);
+}
+
+html.dark .paper-card:hover {
+  border-color: #363640;
+  box-shadow: 0 16px 36px -22px rgba(0, 0, 0, 0.78);
+}
+
+html.dark .score-inset {
+  background: #18181e;
+  border: 1px solid var(--hairline-soft);
+}
+
+html.dark .search-strip {
+  background: #0d0d10;
 }
 
 html.dark .search-strip:focus-within,
@@ -97,8 +130,29 @@ html.dark textarea:focus {
   box-shadow: 0 0 0 3px rgba(244, 244, 246, 0.08);
 }
 
+html.dark input[type="text"]:not(.search-bare),
+html.dark input[type="number"]:not(.filter-year-input),
+html.dark input[type="password"],
+html.dark select,
+html.dark textarea {
+  background-color: #0e0e12;
+  border-color: var(--hairline);
+}
+
+html.dark input[type="text"]:not(.search-bare)::placeholder,
+html.dark input[type="number"]::placeholder,
+html.dark input[type="password"]::placeholder,
+html.dark textarea::placeholder {
+  color: #6b6b76;
+}
+
 html.dark select {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+html.dark .toggle-chip {
+  background: #121216;
+  border-color: var(--hairline-soft);
 }
 
 html.dark .q-badge-q2 {
@@ -106,23 +160,33 @@ html.dark .q-badge-q2 {
   border-color: rgba(96, 165, 250, 0.22);
 }
 
-html.dark .btn-pill-secondary:hover,
-html.dark .toggle-chip:hover {
-  border-color: #3f3f48;
+html.dark .btn-pill-secondary {
+  background: #131318;
+  border-color: var(--hairline);
 }
 
-html.dark .paper-card:hover {
-  border-color: #36363f;
-  box-shadow: 0 12px 32px -22px rgba(0, 0, 0, 0.55);
+html.dark .btn-pill-secondary:hover,
+html.dark .toggle-chip:hover {
+  border-color: #42424d;
+}
+
+html.dark #details-modal {
+  background-color: rgba(0, 0, 0, 0.72) !important;
+}
+html.dark #details-modal > div {
+  background: #111115 !important;
+  border-color: var(--hairline) !important;
+  box-shadow: 0 28px 64px -20px rgba(0, 0, 0, 0.75);
 }
 
 /* Dark mode mapping for Tailwind arbitrary color utilities used across HTML & JS templates */
-html.dark .bg-\[\#fcfcfd\] { background-color: var(--bg) !important; }
+html.dark .bg-white { background-color: #16161c !important; }
+html.dark .bg-\[\#fcfcfd\] { background-color: #111115 !important; }
 html.dark .bg-\[\#fafafb\] { background-color: var(--surface-inner) !important; }
 html.dark .bg-\[\#f8f8fa\],
 html.dark .bg-\[\#f4f3f4\] { background-color: var(--surface) !important; }
 html.dark .bg-\[\#cfcfd4\],
-html.dark .bg-\[\#a8a8af\] { background-color: #464650 !important; }
+html.dark .bg-\[\#a8a8af\] { background-color: #464652 !important; }
 html.dark .bg-\[\#141314\] { background-color: var(--inverse-bg) !important; color: var(--inverse-text) !important; }
 html.dark .bg-\[\#2563eb\] { background-color: var(--status) !important; }
 html.dark .bg-\[\#fef9ec\] { background-color: var(--warn-bg) !important; }
@@ -134,7 +198,7 @@ html.dark .text-\[\#454545\] { color: var(--text-secondary) !important; }
 html.dark .text-\[\#5c5c5c\] { color: var(--text-muted) !important; }
 html.dark .text-\[\#8e8e96\],
 html.dark .text-\[\#a0a0a8\],
-html.dark .text-\[\#d4d4dc\] { color: #71717c !important; }
+html.dark .text-\[\#d4d4dc\] { color: #747480 !important; }
 html.dark .text-\[\#1e40af\] { color: var(--status-text) !important; }
 html.dark .text-\[\#854d0e\] { color: var(--warn-text) !important; }
 html.dark .text-\[\#991b1b\] { color: var(--danger-text) !important; }
@@ -157,7 +221,7 @@ html.dark .hover\:text-\[\#141314\]:hover { color: var(--text) !important; }
 html.dark .hover\:text-\[\#1e40af\]:hover { color: var(--status-text) !important; }
 html.dark .hover\:text-\[\#991b1b\]:hover { color: var(--danger-text) !important; }
 html.dark .hover\:border-\[\#141314\]:hover { border-color: var(--text) !important; }
-html.dark .hover\:border-\[\#ccccd2\]:hover { border-color: #3f3f48 !important; }
+html.dark .hover\:border-\[\#ccccd2\]:hover { border-color: #42424d !important; }
 html.dark .hover\:border-\[\#f3c8c8\]:hover { border-color: var(--danger-border) !important; }
 html.dark .decoration-\[\#d6d6dc\] { text-decoration-color: var(--hairline) !important; }
 html.dark .hover\:decoration-\[\#141314\]:hover { text-decoration-color: var(--text) !important; }
