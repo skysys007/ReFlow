@@ -1,11 +1,11 @@
-# ReFlow 📚
+# ReFlow
 
 > **Find, Evaluate, Store & Document Research Papers**  
 > ReFlow is a local-first workspace to **find and store research papers** and **document them** in a structured Literature Review. Search across scholarly databases, evaluate venue and paper quality using official **SCImago Journal & Country Rank (1999–2025)** quartiles, **Scopus index rankings**, **CORE 2026** conference tiers, **CWTS Core / DOAJ / MEDLINE / FT50** lists, **FWCI**, citation percentiles, and safety checks, and save key findings directly into an editable Literature Review table (synced to CSV/Excel).
 
 ---
 
-## 🎯 Features
+## Features
 
 1. **Find & Rank Research Papers (`Find Papers` tab)**:
    - Search by keywords, topic, paper title, author, or paste a DOI directly.
@@ -29,7 +29,7 @@
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ```bash
 cd /home/skysys/Desktop/Repositories/ReFlow
@@ -40,14 +40,14 @@ Open **`http://localhost:8000`** in your browser.
 
 ---
 
-## ⚙️ Optional Configuration (`Settings` tab)
+## Optional Configuration (`Settings` tab)
 
 All search, local SCImago/Scopus/CORE rankings, and Crossref/OpenAlex lookups work out of the box with **no API keys required**. Optional keys can be added in **Settings**:
 - **OpenAlex API Key**: Free personal key (`openalex.org/settings/api`) for 1,000+ daily searches instead of shared IP rate limits.
 - **Elsevier / Scopus API Key**: Queries `api.elsevier.com/content/serial/title` for official CiteScore & SNIP.
 - **Google Gemini API Key**: Enables AI vision screenshot parsing and abstract section extraction.
 
-## 🔄 Rebuilding the Local Rankings Database
+## Rebuilding the Local Rankings Database
 
 The local SQLite index (`data/rankings.db`) is pre-built from SCImago (1999–2025) and CORE 2026 datasets via:
 ```bash
