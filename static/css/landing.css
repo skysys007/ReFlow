@@ -98,29 +98,95 @@ html.dark .chrome-dots span:first-child {
   background: #636370;
 }
 
-html.dark .app-body,
+html.dark .app-body {
+  background: #0d0d10;
+}
+
 html.dark .mockup-card,
 html.dark .kv-panel,
-html.dark .pricing-card,
+html.dark .result-card,
 html.dark .browser-frame {
   background-color: #111115;
   border-color: var(--hairline-soft);
 }
 
+html.dark .browser-frame {
+  box-shadow: 0 24px 60px -28px rgba(0, 0, 0, 0.85);
+}
+
+html.dark .search-strip {
+  background: #0d0d10;
+}
+
+html.dark .chip {
+  background: #141419;
+  border-color: var(--hairline-soft);
+}
+html.dark .chip:hover {
+  border-color: #42424d;
+}
+html.dark .chip.selected {
+  background: var(--status-soft);
+  border-color: var(--status-border);
+  color: var(--status-text);
+}
+
 html.dark .app-topbar,
 html.dark .feature-frame,
-html.dark .step-card {
+html.dark .step-card,
+html.dark .quote-card,
+html.dark .plan-card {
   background-color: var(--surface);
-  border-color: #1d1d24;
+  border: 1px solid #1d1d24;
+}
+
+html.dark .plan-card.recommended {
+  background-color: var(--surface-recommended);
+  border-color: var(--hairline);
 }
 
 html.dark .kv-panel-head,
-html.dark .browser-chrome {
-  background-color: #0f0f12;
+html.dark .browser-chrome,
+html.dark .review-table th,
+html.dark .export-foot {
+  background-color: #0f0f13;
+}
+
+html.dark .kv-row {
+  background-color: #15151a;
+  border-color: var(--hairline-soft);
+}
+
+html.dark .mini-bars span {
+  background: #2e2e38;
+}
+html.dark .mini-bars span.now {
+  background: var(--text);
+}
+
+html.dark .fill {
+  background: #e4e4ec;
+}
+html.dark .fill.soft {
+  background: #71717f;
+}
+
+html.dark .registry-mark svg {
+  color: var(--text-muted);
+}
+
+html.dark .menu-btn {
+  color: var(--text);
+  border-color: var(--hairline);
 }
 
 html.dark .bar-track {
   background: #27272f;
+}
+
+html.dark .faq-icon {
+  background: #141419;
+  border-color: var(--hairline);
 }
 
 html.dark .faq-trigger:hover {
@@ -130,6 +196,7 @@ html.dark .faq-trigger:hover {
 html.dark .closing {
   background: #131317;
   border-top: 1px solid var(--hairline-soft);
+  border-bottom: 1px solid var(--hairline-soft);
 }
 
 html.dark .closing .btn-primary {
