@@ -11,6 +11,8 @@ __pycache__/
 config.json
 .env
 .env.*
+.jwt_secret
+exports/
 
 # Local runtime database, exports & scratch files
 reflow.db

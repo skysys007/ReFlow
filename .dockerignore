@@ -6,6 +6,8 @@ __pycache__
 config.json
 .env
 .env.*
+.jwt_secret
+exports
 reflow.db
 reflow.db-*
 literature_review.csv

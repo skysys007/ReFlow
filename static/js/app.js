@@ -20,16 +20,197 @@ let venueState = {
   loadedOnce: false,
 };
 
-document.addEventListener('DOMContentLoaded', () => {
+let authMode = 'login';
+let authState = {
+  token: null,
+  user: null,
+};
+let pendingAuthCallback = null;
+
+function loadStoredAuth() {
+  try {
+    authState.token = localStorage.getItem('reflow_jwt') || null;
+    const rawUser = localStorage.getItem('reflow_user');
+    authState.user = rawUser ? JSON.parse(rawUser) : null;
+  } catch (_) {
+    authState.token = null;
+    authState.user = null;
+  }
+}
+
+function setAuthSession(token, user) {
+  authState.token = token;
+  authState.user = user;
+  try {
+    localStorage.setItem('reflow_jwt', token);
+    localStorage.setItem('reflow_user', JSON.stringify(user));
+  } catch (_) {}
+  renderAuthControls();
+}
+
+function clearAuthSession() {
+  authState.token = null;
+  authState.user = null;
+  papersCache = [];
+  try {
+    localStorage.removeItem('reflow_jwt');
+    localStorage.removeItem('reflow_user');
+  } catch (_) {}
+  renderAuthControls();
+}
+
+function renderAuthControls() {
+  const container = document.getElementById('auth-header-controls');
+  if (container) {
+    if (authState.token && authState.user) {
+      container.innerHTML = `
+        <span class="neutral-pill !h-8 !px-3 max-w-[130px] truncate hidden sm:inline-flex" title="${escapeAttr(authState.user.email || '')}">${escapeHtml(authState.user.name || authState.user.email)}</span>
+        <button type="button" onclick="logoutUser()" class="btn-pill-secondary !h-9 !px-3.5 !text-[12.5px]">Sign out</button>
+      `;
+    } else {
+      container.innerHTML = `
+        <button id="header-signin-btn" type="button" onclick="openAuthModal('login')" class="btn-pill-secondary !h-9 !px-4 !text-[12.5px]">Sign in</button>
+      `;
+    }
+  }
+
+  const settingsNotice = document.getElementById('settings-auth-notice');
+  const settingsWrap = document.getElementById('settings-panel-wrap');
+  if (settingsNotice && settingsWrap) {
+    const signedIn = Boolean(authState.token);
+    settingsNotice.classList.toggle('hidden', signedIn);
+    settingsWrap.classList.toggle('hidden', !signedIn);
+  }
+}
+
+function openAuthModal(mode = 'login', noticeText = '') {
+  setAuthMode(mode);
+  const sub = document.getElementById('auth-modal-subtitle');
+  if (sub) {
+    sub.textContent = noticeText || 'Access your private Literature Review and settings.';
+  }
+  const errEl = document.getElementById('auth-error-msg');
+  if (errEl) {
+    errEl.classList.add('hidden');
+    errEl.textContent = '';
+  }
+  document.getElementById('auth-modal').classList.remove('hidden');
+  setTimeout(() => {
+    const focusEl = document.getElementById(mode === 'register' ? 'auth-name-input' : 'auth-email-input');
+    if (focusEl) focusEl.focus();
+  }, 50);
+}
+
+function closeAuthModal() {
+  document.getElementById('auth-modal').classList.add('hidden');
+  pendingAuthCallback = null;
+}
+
+function setAuthMode(mode) {
+  authMode = mode === 'register' ? 'register' : 'login';
+  const isReg = authMode === 'register';
+  document.getElementById('auth-tab-login').classList.toggle('active', !isReg);
+  document.getElementById('auth-tab-register').classList.toggle('active', isReg);
+  document.getElementById('auth-name-group').classList.toggle('hidden', !isReg);
+  document.getElementById('auth-name-input').required = isReg;
+  document.getElementById('auth-modal-title').textContent = isReg ? 'Create your ReFlow account' : 'Sign in to ReFlow';
+  document.getElementById('auth-submit-btn').textContent = isReg ? 'Create account' : 'Sign in';
+  document.getElementById('auth-password-input').setAttribute('autocomplete', isReg ? 'new-password' : 'current-password');
+  const errEl = document.getElementById('auth-error-msg');
+  if (errEl) errEl.classList.add('hidden');
+}
+
+async function submitAuthForm(e) {
+  e.preventDefault();
+  const email = document.getElementById('auth-email-input').value.trim();
+  const password = document.getElementById('auth-password-input').value;
+  const name = document.getElementById('auth-name-input').value.trim();
+  const errEl = document.getElementById('auth-error-msg');
+  const submitBtn = document.getElementById('auth-submit-btn');
+
+  errEl.classList.add('hidden');
+  submitBtn.disabled = true;
+
+  const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
+  const body = authMode === 'register' ? { email, name, password } : { email, password };
+
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.success || !data.token) {
+      throw new Error(data.detail || 'Authentication failed');
+    }
+    setAuthSession(data.token, data.user);
+    document.getElementById('auth-password-input').value = '';
+    const cb = pendingAuthCallback;
+    pendingAuthCallback = null;
+    document.getElementById('auth-modal').classList.add('hidden');
+    await Promise.all([loadPapers(), loadSettings()]);
+    if (typeof cb === 'function') cb();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  } finally {
+    submitBtn.disabled = false;
+  }
+}
+
+function logoutUser() {
+  clearAuthSession();
+  renderLiteratureTable([]);
+  document.getElementById('gemini-status-label').textContent = 'Sign in required';
+  document.getElementById('elsevier-status-label').textContent = 'Sign in required';
+  document.getElementById('openalex-status-label').textContent = 'Sign in required';
+}
+
+async function authFetch(url, options = {}) {
+  const headers = new Headers(options.headers || {});
+  if (authState.token) {
+    headers.set('Authorization', `Bearer ${authState.token}`);
+  }
+  const resp = await fetch(url, { ...options, headers });
+  if (resp.status === 401) {
+    clearAuthSession();
+    renderLiteratureTable([]);
+  }
+  return resp;
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
   syncThemeUI();
+  loadStoredAuth();
+  renderAuthControls();
   setupDropZone();
   loadRankingsOverview();
   loadHomeTopVenues();
-  loadPapers();
-  loadSettings();
+
+  if (authState.token) {
+    try {
+      const meResp = await authFetch('/api/auth/me');
+      if (meResp.ok) {
+        const meData = await meResp.json();
+        if (meData.user) setAuthSession(authState.token, meData.user);
+        loadPapers();
+        loadSettings();
+      } else {
+        renderLiteratureTable([]);
+      }
+    } catch (_) {
+      renderLiteratureTable([]);
+    }
+  } else {
+    renderLiteratureTable([]);
+  }
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeModal();
+    if (e.key === 'Escape') {
+      closeModal();
+      closeAuthModal();
+    }
   });
 });
 
@@ -89,6 +270,9 @@ function switchTab(tabId) {
 
   if (tabId === 'table') {
     loadPapers();
+  } else if (tabId === 'settings') {
+    renderAuthControls();
+    if (authState.token) loadSettings();
   } else if (tabId === 'venues' && !venueState.loadedOnce) {
     loadVenues(0);
   }
@@ -1172,13 +1356,27 @@ async function approveAndAddToTable() {
     evaluation_report: evalData,
   };
 
+  if (!authState.token) {
+    pendingAuthCallback = () => approveAndSavePaper();
+    openAuthModal('login', 'Sign in to save this paper to your Literature Review.');
+    return;
+  }
+
   try {
-    const resp = await fetch('/api/papers', {
+    const resp = await authFetch('/api/papers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
     const res = await resp.json();
+    if (resp.status === 401) {
+      pendingAuthCallback = () => approveAndSavePaper();
+      openAuthModal('login', res.detail || 'Session expired. Sign in to save.');
+      return;
+    }
+    if (!resp.ok || !res.success) {
+      throw new Error(res.detail || 'Failed to save paper');
+    }
     if (res.success) {
       alert('Paper successfully approved and added to your literature review table!');
       document.getElementById('evaluation-report-card').classList.add('hidden');
@@ -1198,9 +1396,19 @@ async function approveAndAddToTable() {
 // =========================================================================
 
 async function loadPapers(search = '') {
+  if (!authState.token) {
+    papersCache = [];
+    renderLiteratureTable([]);
+    return;
+  }
   try {
     const url = search ? `/api/papers?search=${encodeURIComponent(search)}` : '/api/papers';
-    const resp = await fetch(url);
+    const resp = await authFetch(url);
+    if (!resp.ok) {
+      papersCache = [];
+      renderLiteratureTable([]);
+      return;
+    }
     const data = await resp.json();
     papersCache = data.papers || [];
     renderLiteratureTable(papersCache);
@@ -1223,7 +1431,15 @@ function renderLiteratureTable(papers) {
   if (kSaved) kSaved.textContent = papers.length.toLocaleString();
 
   if (homeSaved) {
-    if (!papers.length) {
+    if (!authState.token) {
+      homeSaved.innerHTML = `
+        <div class="text-center py-8 px-4 space-y-2.5">
+          <p class="text-[13.5px] font-medium text-[#141314]">Sign in to sync your review matrix</p>
+          <p class="text-[12.5px] text-[#5c5c5c]">Your saved papers and exports are private to your account via JWT authorization.</p>
+          <button type="button" onclick="openAuthModal('login')" class="btn-pill-primary h-8 px-4 text-xs mt-1">Sign in / Create account</button>
+        </div>
+      `;
+    } else if (!papers.length) {
       homeSaved.innerHTML = `
         <div class="text-center py-8 px-4 space-y-2.5">
           <p class="text-[13.5px] font-medium text-[#141314]">No saved papers yet</p>
@@ -1246,6 +1462,21 @@ function renderLiteratureTable(papers) {
         `;
       }).join('');
     }
+  }
+
+  if (!authState.token) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="11" class="text-center py-14 text-[#5c5c5c] text-sm space-y-3">
+          <p class="font-medium text-[#141314]">Sign in to view and manage your Literature Review table</p>
+          <div>
+            <button type="button" onclick="openAuthModal('login')" class="btn-pill-primary !h-9 !px-5 !text-xs">Sign in / Create account</button>
+          </div>
+        </td>
+      </tr>
+    `;
+    lucide.createIcons();
+    return;
   }
 
   if (papers.length === 0) {
@@ -1372,33 +1603,63 @@ function closeModal() {
 }
 
 async function deletePaperRow(paperId) {
+  if (!authState.token) {
+    openAuthModal('login', 'Sign in to manage your Literature Review.');
+    return;
+  }
   if (!confirm('Are you sure you want to remove this paper from the literature review table?')) return;
   try {
-    const resp = await fetch(`/api/papers/${paperId}`, { method: 'DELETE' });
+    const resp = await authFetch(`/api/papers/${paperId}`, { method: 'DELETE' });
     const res = await resp.json();
+    if (resp.status === 401) {
+      openAuthModal('login', res.detail || 'Session expired. Please sign in.');
+      return;
+    }
     if (res.success) loadPapers();
   } catch (err) {
     alert(`Failed to delete: ${err.message}`);
   }
 }
 
-function exportData(fmt) {
-  if (fmt === 'markdown') {
-    fetch('/api/export/markdown')
-      .then((r) => r.text())
-      .then((text) => {
-        navigator.clipboard.writeText(text);
-        alert('Literature Review table copied to clipboard in Markdown format!');
-      })
-      .catch((err) => alert('Failed to export markdown: ' + err));
+async function exportData(fmt) {
+  if (!authState.token) {
+    pendingAuthCallback = () => exportData(fmt);
+    openAuthModal('login', 'Sign in to export your Literature Review.');
     return;
   }
-  window.location.href = `/api/export/${fmt}`;
+  if (fmt === 'markdown') {
+    try {
+      const r = await authFetch('/api/export/markdown');
+      if (r.status === 401) {
+        openAuthModal('login', 'Session expired. Please sign in.');
+        return;
+      }
+      const text = await r.text();
+      await navigator.clipboard.writeText(text);
+      alert('Literature Review table copied to clipboard in Markdown format!');
+    } catch (err) {
+      alert('Failed to export markdown: ' + err);
+    }
+    return;
+  }
+  try {
+    const resp = await authFetch('/api/auth/download-token', { method: 'POST' });
+    const data = await resp.json();
+    if (resp.status === 401 || !data.download_token) {
+      openAuthModal('login', data.detail || 'Session expired. Please sign in.');
+      return;
+    }
+    window.location.href = `/api/export/${fmt}?dt=${encodeURIComponent(data.download_token)}`;
+  } catch (err) {
+    alert('Failed to export file: ' + err.message);
+  }
 }
 
 async function loadSettings() {
+  if (!authState.token) return;
   try {
-    const resp = await fetch('/api/settings');
+    const resp = await authFetch('/api/settings');
+    if (!resp.ok) return;
     const data = await resp.json();
     document.getElementById('gemini-status-label').textContent = data.gemini_api_key_status;
     document.getElementById('elsevier-status-label').textContent = data.elsevier_api_key_status;
@@ -1409,6 +1670,11 @@ async function loadSettings() {
 }
 
 async function saveSettings() {
+  if (!authState.token) {
+    pendingAuthCallback = () => saveSettings();
+    openAuthModal('login', 'Sign in to save API settings.');
+    return;
+  }
   const geminiKey = document.getElementById('settings-gemini-key').value;
   const elsevierKey = document.getElementById('settings-elsevier-key').value;
   const openalexKey = document.getElementById('settings-openalex-key').value;
@@ -1419,12 +1685,16 @@ async function saveSettings() {
   if (openalexKey) payload.openalex_api_key = openalexKey;
 
   try {
-    const resp = await fetch('/api/settings', {
+    const resp = await authFetch('/api/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
     const res = await resp.json();
+    if (resp.status === 401) {
+      openAuthModal('login', res.detail || 'Session expired. Please sign in.');
+      return;
+    }
     if (res.success) {
       alert('Settings saved successfully!');
       loadSettings();

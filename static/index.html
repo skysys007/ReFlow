@@ -31,7 +31,7 @@
   </script>
   <script src="https://unpkg.com/lucide@latest"></script>
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-  <link rel="stylesheet" href="/css/style.css?v=10">
+  <link rel="stylesheet" href="/css/style.css?v=11">
 </head>
 <body class="flex flex-col bg-[#fcfcfd] text-[#141314]">
 
@@ -66,6 +66,9 @@
 
       <div class="flex items-center gap-2 shrink-0">
         <a href="/landing.html" class="btn-pill-secondary !h-9 !px-4 !text-[13px] hidden md:inline-flex">Overview</a>
+        <div id="auth-header-controls" class="flex items-center gap-2">
+          <button id="header-signin-btn" type="button" onclick="openAuthModal('login')" class="btn-pill-secondary !h-9 !px-4 !text-[12.5px]">Sign in</button>
+        </div>
         <button id="theme-toggle-btn" type="button" onclick="toggleTheme()" title="Toggle dark mode" aria-label="Toggle dark mode" class="nav-icon-btn">
           <svg id="theme-toggle-icon" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
@@ -388,7 +391,13 @@
         </p>
       </div>
 
-      <div class="inset-stage">
+      <div id="settings-auth-notice" class="hidden inset-stage text-center py-10 space-y-3">
+        <p class="font-display text-lg font-medium text-[#141314]">Sign in to manage API settings</p>
+        <p class="text-[13.5px] text-[#5c5c5c] max-w-md mx-auto">Settings and personal API keys are protected with JWT authorization.</p>
+        <button type="button" onclick="openAuthModal('login')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
+      </div>
+
+      <div id="settings-panel-wrap" class="inset-stage">
         <div class="framed-panel max-w-4xl">
           <div class="framed-head">
             <span>Evaluate Input</span>
@@ -632,7 +641,13 @@
         </p>
       </div>
 
-      <div class="inset-stage">
+      <div id="settings-auth-notice" class="hidden inset-stage text-center py-10 space-y-3">
+        <p class="font-display text-lg font-medium text-[#141314]">Sign in to manage API settings</p>
+        <p class="text-[13.5px] text-[#5c5c5c] max-w-md mx-auto">Settings and personal API keys are protected with JWT authorization.</p>
+        <button type="button" onclick="openAuthModal('login')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
+      </div>
+
+      <div id="settings-panel-wrap" class="inset-stage">
         <div class="framed-panel">
           <div class="framed-head">
             <span>API configuration</span>
@@ -705,7 +720,46 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=12"></script>
+  <!-- MODAL: Auth (JWT Login / Register) -->
+  <div id="auth-modal" class="hidden fixed inset-0 z-50 bg-[#141314]/35 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6" onclick="if (event.target === this) closeAuthModal()">
+    <div class="w-full max-w-[420px] rounded-2xl p-6 sm:p-7 space-y-5 bg-[#fcfcfd] border border-[#dddddd] shadow-[0_28px_64px_-24px_rgba(20,19,20,0.22)]">
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <h3 id="auth-modal-title" class="font-display text-[22px] font-medium text-[#141314] leading-[1.2] tracking-[-0.02em]">Sign in to ReFlow</h3>
+          <p id="auth-modal-subtitle" class="text-[12.5px] text-[#5c5c5c] mt-1">Access your private Literature Review and settings.</p>
+        </div>
+        <button type="button" onclick="closeAuthModal()" class="w-9 h-9 rounded-full border border-[#dddddd] bg-[#fcfcfd] hover:bg-[#f4f3f4] inline-flex items-center justify-center text-[#454545] hover:text-[#141314] shrink-0 transition" aria-label="Close auth dialog">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#f4f3f4] border border-[#e8e8ea]">
+        <button type="button" id="auth-tab-login" onclick="setAuthMode('login')" class="mode-btn active !h-8 !text-[12.5px]">Sign in</button>
+        <button type="button" id="auth-tab-register" onclick="setAuthMode('register')" class="mode-btn !h-8 !text-[12.5px]">Create account</button>
+      </div>
+
+      <form id="auth-form" onsubmit="submitAuthForm(event)" class="space-y-3.5 text-[13px]">
+        <div id="auth-name-group" class="hidden space-y-1.5">
+          <label for="auth-name-input" class="font-medium text-[#454545]">Full name</label>
+          <input type="text" id="auth-name-input" class="w-full rounded-lg px-3.5 py-2.5 text-[14px]" placeholder="Dr. Ada Lovelace" autocomplete="name">
+        </div>
+        <div class="space-y-1.5">
+          <label for="auth-email-input" class="font-medium text-[#454545]">Email</label>
+          <input type="email" id="auth-email-input" required class="w-full rounded-lg px-3.5 py-2.5 text-[14px]" placeholder="researcher@university.edu" autocomplete="email">
+        </div>
+        <div class="space-y-1.5">
+          <label for="auth-password-input" class="font-medium text-[#454545]">Password</label>
+          <input type="password" id="auth-password-input" required minlength="6" class="w-full rounded-lg px-3.5 py-2.5 text-[14px]" placeholder="Minimum 6 characters" autocomplete="current-password">
+        </div>
+
+        <div id="auth-error-msg" class="hidden rounded-lg px-3.5 py-2.5 text-[12.5px] bg-[#fef2f2] border border-[#f3c8c8] text-[#991b1b]"></div>
+
+        <button type="submit" id="auth-submit-btn" class="btn-pill-primary w-full !h-10 !text-[13.5px]">Sign in</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="/js/app.js?v=13"></script>
   <script>lucide.createIcons();</script>
 </body>
 </html>

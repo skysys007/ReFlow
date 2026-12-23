@@ -1,21 +1,32 @@
+import re
 from typing import Any, Dict, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .academic_api import batch_fetch_openalex_sources, search_papers
+from .auth import (
+    create_access_token,
+    create_download_token,
+    get_current_user,
+    get_export_user,
+    hash_password,
+    verify_password,
+)
 from .config import BASE_DIR, load_config, save_config
 from .database import (
     add_paper,
+    create_user,
     delete_paper,
     export_to_csv,
     export_to_excel,
     export_to_markdown,
     get_paper,
     get_papers,
+    get_user_by_email,
     update_paper,
 )
 from .evaluator import evaluate_journal, evaluate_paper_quality
@@ -90,6 +101,65 @@ class SettingsRequest(BaseModel):
     gemini_api_key: Optional[str] = None
     elsevier_api_key: Optional[str] = None
     openalex_api_key: Optional[str] = None
+
+
+class RegisterRequest(BaseModel):
+    email: str
+    name: str
+    password: str
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+@app.post("/api/auth/register")
+def register_user(req: RegisterRequest):
+    email = (req.email or "").strip().lower()
+    name = (req.name or "").strip()
+    password = req.password or ""
+    if not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Enter a valid email address.")
+    if len(name) < 2:
+        raise HTTPException(status_code=400, detail="Name must be at least 2 characters.")
+    if len(password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
+    if get_user_by_email(email):
+        raise HTTPException(status_code=409, detail="An account with this email already exists.")
+    user = create_user(email=email, name=name, password_hash=hash_password(password))
+    token = create_access_token(user)
+    return {"success": True, "token": token, "token_type": "bearer", "user": user}
+
+
+@app.post("/api/auth/login")
+def login_user(req: LoginRequest):
+    email = (req.email or "").strip().lower()
+    password = req.password or ""
+    user_row = get_user_by_email(email)
+    if not user_row or not verify_password(password, user_row.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    user = {
+        "id": user_row["id"],
+        "email": user_row["email"],
+        "name": user_row["name"],
+        "created_at": user_row["created_at"],
+    }
+    token = create_access_token(user)
+    return {"success": True, "token": token, "token_type": "bearer", "user": user}
+
+
+@app.get("/api/auth/me")
+def get_auth_me(user: dict = Depends(get_current_user)):
+    return {"success": True, "user": user}
+
+
+@app.post("/api/auth/download-token")
+def issue_download_token(user: dict = Depends(get_current_user)):
+    return {"success": True, "download_token": create_download_token(user)}
 
 
 def _matches_quartile_filter(paper_eval: dict, quartile_filter: str) -> bool:
@@ -387,62 +457,62 @@ async def evaluate_input(
 
 
 @app.get("/api/papers")
-def list_papers(search: Optional[str] = None):
-    return {"papers": get_papers(search=search)}
+def list_papers(search: Optional[str] = None, user: dict = Depends(get_current_user)):
+    return {"papers": get_papers(search=search, user_id=user["id"])}
 
 
 @app.post("/api/papers")
-def create_paper(data: PaperCreateRequest):
-    paper_id = add_paper(data.model_dump())
+def create_paper(data: PaperCreateRequest, user: dict = Depends(get_current_user)):
+    paper_id = add_paper(data.model_dump(), user_id=user["id"])
     return {"success": True, "paper_id": paper_id, "message": "Paper approved and added to literature review table!"}
 
 
 @app.get("/api/papers/{paper_id}")
-def read_paper(paper_id: int):
-    p = get_paper(paper_id)
+def read_paper(paper_id: int, user: dict = Depends(get_current_user)):
+    p = get_paper(paper_id, user_id=user["id"])
     if not p:
         raise HTTPException(status_code=404, detail="Paper not found")
     return p
 
 
 @app.put("/api/papers/{paper_id}")
-def edit_paper(paper_id: int, data: PaperUpdateRequest):
+def edit_paper(paper_id: int, data: PaperUpdateRequest, user: dict = Depends(get_current_user)):
     updates = {k: v for k, v in data.model_dump().items() if v is not None}
-    success = update_paper(paper_id, updates)
+    success = update_paper(paper_id, updates, user_id=user["id"])
     if not success:
         raise HTTPException(status_code=404, detail="Paper not found or no updates provided")
     return {"success": True}
 
 
 @app.delete("/api/papers/{paper_id}")
-def remove_paper(paper_id: int):
-    success = delete_paper(paper_id)
+def remove_paper(paper_id: int, user: dict = Depends(get_current_user)):
+    success = delete_paper(paper_id, user_id=user["id"])
     if not success:
         raise HTTPException(status_code=404, detail="Paper not found")
     return {"success": True}
 
 
 @app.get("/api/export/{fmt}")
-def export_papers(fmt: str):
+def export_papers(fmt: str, user: dict = Depends(get_export_user)):
     if fmt == "csv":
-        csv_path = export_to_csv()
+        csv_path = export_to_csv(user_id=user["id"])
         return FileResponse(csv_path, media_type="text/csv", filename="literature_review.csv")
     elif fmt == "xlsx":
-        xlsx_path = export_to_excel()
+        xlsx_path = export_to_excel(user_id=user["id"])
         return FileResponse(
             xlsx_path,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             filename="literature_review.xlsx",
         )
     elif fmt == "markdown":
-        md_text = export_to_markdown()
+        md_text = export_to_markdown(user_id=user["id"])
         return PlainTextResponse(md_text, media_type="text/markdown")
     else:
         raise HTTPException(status_code=400, detail="Invalid format. Choose csv, xlsx, or markdown.")
 
 
 @app.get("/api/settings")
-def get_settings():
+def get_settings(user: dict = Depends(get_current_user)):
     cfg = load_config()
     gkey = cfg.get("gemini_api_key", "")
     gemini_masked = (gkey[:6] + "..." + gkey[-4:]) if len(gkey) > 10 else ("Configured" if gkey else "None")
@@ -459,7 +529,7 @@ def get_settings():
 
 
 @app.post("/api/settings")
-def update_settings(data: SettingsRequest):
+def update_settings(data: SettingsRequest, user: dict = Depends(get_current_user)):
     updates = {}
     if data.gemini_api_key is not None:
         updates["gemini_api_key"] = data.gemini_api_key.strip()

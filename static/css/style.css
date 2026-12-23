@@ -123,6 +123,7 @@ html.dark .search-strip {
 
 html.dark .search-strip:focus-within,
 html.dark input[type="text"]:not(.search-bare):focus,
+html.dark input[type="email"]:not(.search-bare):focus,
 html.dark input[type="number"]:not(.filter-year-input):focus,
 html.dark input[type="password"]:focus,
 html.dark select:focus,
@@ -131,6 +132,7 @@ html.dark textarea:focus {
 }
 
 html.dark input[type="text"]:not(.search-bare),
+html.dark input[type="email"]:not(.search-bare),
 html.dark input[type="number"]:not(.filter-year-input),
 html.dark input[type="password"],
 html.dark select,
@@ -140,6 +142,7 @@ html.dark textarea {
 }
 
 html.dark input[type="text"]:not(.search-bare)::placeholder,
+html.dark input[type="email"]:not(.search-bare)::placeholder,
 html.dark input[type="number"]::placeholder,
 html.dark input[type="password"]::placeholder,
 html.dark textarea::placeholder {
@@ -193,10 +196,12 @@ html.dark .toggle-chip:hover {
   border-color: #42424d;
 }
 
-html.dark #details-modal {
+html.dark #details-modal,
+html.dark #auth-modal {
   background-color: rgba(0, 0, 0, 0.72) !important;
 }
-html.dark #details-modal > div {
+html.dark #details-modal > div,
+html.dark #auth-modal > div {
   background: #111115 !important;
   border-color: var(--hairline) !important;
   box-shadow: 0 28px 64px -20px rgba(0, 0, 0, 0.75);
@@ -622,6 +627,7 @@ h1, h2, h3, h4, .font-display {
 .filter-year-input:focus { outline: none !important; box-shadow: none !important; }
 
 input[type="text"]:not(.search-bare),
+input[type="email"]:not(.search-bare),
 input[type="number"]:not(.filter-year-input),
 input[type="password"],
 select,
@@ -634,6 +640,7 @@ textarea {
 }
 
 input[type="text"]:not(.search-bare)::placeholder,
+input[type="email"]:not(.search-bare)::placeholder,
 input[type="number"]::placeholder,
 input[type="password"]::placeholder,
 textarea::placeholder {
@@ -641,6 +648,7 @@ textarea::placeholder {
 }
 
 input[type="text"]:not(.search-bare):focus,
+input[type="email"]:not(.search-bare):focus,
 input[type="number"]:not(.filter-year-input):focus,
 input[type="password"]:focus,
 select:focus,
