@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ReFlow — Research Paper Discovery &amp; Quality Intelligence</title>
+  <meta name="description" content="ReFlow pairs scholarly discovery with official SCImago quartiles (1999–2025), Scopus coverage status, CORE 2026 conference tiers, and an auto-synced literature review table." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400;500;600&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/landing.css" />
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <!-- 1. Site Header -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand" aria-label="ReFlow home">
+        <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect width="28" height="28" rx="8" fill="#141314" />
+          <path d="M8 10.5H20" stroke="#fcfcfd" stroke-width="2" stroke-linecap="round" />
+          <path d="M8 15H16" stroke="#fcfcfd" stroke-width="2" stroke-linecap="round" />
+          <path d="M8 19.5H12.5" stroke="#fcfcfd" stroke-width="2" stroke-linecap="round" />
+        </svg>
+        <span>ReFlow</span>
+      </a>
+
+      <nav class="header-nav" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#process">Workflow</a>
+        <a href="#pricing">Pricing</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+
+      <div class="header-actions">
+        <a href="/" class="btn btn-ghost btn-sm">Open app</a>
+        <a href="/" class="btn btn-primary btn-sm">Launch ReFlow</a>
+      </div>
+
+      <button type="button" class="menu-btn" id="menu-toggle" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Toggle navigation menu">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <line x1="4" y1="7" x2="20" y2="7"></line>
+          <line x1="4" y1="12" x2="20" y2="12"></line>
+          <line x1="4" y1="17" x2="20" y2="17"></line>
+        </svg>
+      </button>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer">
+      <nav aria-label="Mobile">
+        <a href="#features">Features</a>
+        <a href="#process">Workflow</a>
+        <a href="#pricing">Pricing</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="drawer-actions">
+        <a href="/" class="btn btn-primary">Launch ReFlow</a>
+        <a href="/" class="btn btn-secondary">Open app</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <!-- 2. Hero -->
+    <section class="hero" id="top">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <h1>Rank papers<br />with real clarity</h1>
+          <p class="hero-lead">
+            ReFlow pairs scholarly discovery with official SCImago quartiles, Scopus coverage status, CORE 2026 tiers, and an auto-synced literature review table in one calm workspace.
+          </p>
+
+          <div class="hero-actions">
+            <a href="/" class="btn btn-primary">Launch ReFlow</a>
+            <a href="#features" class="btn btn-secondary">Explore rankings</a>
+          </div>
+
+          <div class="trust-row">
+            <div class="avatar-stack" aria-hidden="true">
+              <span class="avatar-dot" style="background:#262629">PR</span>
+              <span class="avatar-dot" style="background:#4a4a50">TK</span>
+              <span class="avatar-dot" style="background:#6c6c73">HL</span>
+            </div>
+            <span class="trust-caption">Built for doctoral labs, reviewers, and research teams</span>
+          </div>
+
+          <div class="hero-metrics tabular">
+            <div>
+              <div class="metric-val">75.5k</div>
+              <div class="metric-label">indexed Scopus &amp; SJR sources</div>
+            </div>
+            <div>
+              <div class="metric-val">32.2k</div>
+              <div class="metric-label">active ranked 2025 venues</div>
+            </div>
+            <div>
+              <div class="metric-val">987</div>
+              <div class="metric-label">CORE 2026 conference tiers</div>
+            </div>
+            <div>
+              <div class="metric-val">27 yrs</div>
+              <div class="metric-label">SCImago quartile history</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Framed Browser Mockup (Working Interactive UI) -->
+        <div class="hero-media">
+          <div class="browser-frame" aria-label="Interactive preview of the ReFlow workspace">
+            <div class="browser-chrome">
+              <div class="chrome-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+              <div class="chrome-url">localhost:8000 · ReFlow</div>
+              <div style="width:36px" aria-hidden="true"></div>
+            </div>
+
+            <div class="app-topbar">
+              <div class="app-tabs" role="tablist" aria-label="ReFlow preview tabs">
+                <button type="button" class="app-tab active" role="tab" aria-selected="true" data-mockup-tab="find">Find Papers</button>
+                <button type="button" class="app-tab" role="tab" aria-selected="false" data-mockup-tab="rankings">Rankings</button>
+                <button type="button" class="app-tab hide-sm" role="tab" aria-selected="false" data-mockup-tab="review">Review</button>
+              </div>
+              <span class="status-pill"><span class="dot"></span>Index synced</span>
+            </div>
+
+            <div class="app-body">
+              <!-- Tab 1: Find Papers -->
+              <div class="mockup-pane" data-mockup-pane="find">
+                <div class="search-strip">
+                  <span class="search-text">transformer medical imaging triage</span>
+                  <span class="search-go">Find &amp; Rank</span>
+                </div>
+
+                <div class="filter-row">
+                  <div class="filter-chips">
+                    <button type="button" class="chip selected" aria-pressed="true">Q1 / CORE A*</button>
+                    <button type="button" class="chip" aria-pressed="false">Scopus Active</button>
+                    <button type="button" class="chip" aria-pressed="false">Open Access</button>
+                    <button type="button" class="chip" aria-pressed="false">2022–2025</button>
+                  </div>
+                  <span class="sort-caption">Sorted by Quality Score</span>
+                </div>
+
+                <div class="result-card">
+                  <div>
+                    <div class="result-title">Foundation models for generalizable clinical imaging triage</div>
+                    <div class="result-meta">Nature Medicine · 2025 · OpenAlex · DOI 10.1038/s41591-025</div>
+                    <div class="result-badges">
+                      <span class="status-pill"><span class="dot"></span>Q1 · Active</span>
+                      <span class="neutral-pill">SJR 14.8</span>
+                      <span class="neutral-pill">FWCI 4.12</span>
+                      <span class="neutral-pill">CWTS Core</span>
+                    </div>
+                  </div>
+                  <div class="score-box tabular">
+                    <div class="score-num">94</div>
+                    <div class="score-cap">Venue 58 · Paper 36</div>
+                  </div>
+                </div>
+
+                <div class="result-card">
+                  <div>
+                    <div class="result-title">Calibration drift across multi-site radiology transformers</div>
+                    <div class="result-meta">Medical Image Analysis · 2024 · Crossref · H-index 186</div>
+                    <div class="result-badges">
+                      <span class="status-pill"><span class="dot"></span>Q1 · Top 2%</span>
+                      <span class="neutral-pill">DOAJ</span>
+                      <span class="neutral-pill">MEDLINE</span>
+                    </div>
+                  </div>
+                  <div class="score-box tabular">
+                    <div class="score-num">88</div>
+                    <div class="score-cap">Venue 54 · Paper 34</div>
+                  </div>
+                </div>
+
+                <div class="spark-panel">
+                  <div>
+                    <div class="spark-label">SCImago SJR trajectory · 2018–2025</div>
+                    <div class="spark-val tabular">Q1 sustained across 8 consecutive releases</div>
+                  </div>
+                  <div class="mini-bars" aria-hidden="true">
+                    <span style="height:18px"></span>
+                    <span style="height:21px"></span>
+                    <span style="height:20px"></span>
+                    <span style="height:24px"></span>
+                    <span style="height:27px"></span>
+                    <span style="height:29px"></span>
+                    <span style="height:32px"></span>
+                    <span class="now" style="height:36px"></span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tab 2: Journal Rankings -->
+              <div class="mockup-pane" data-mockup-pane="rankings" hidden>
+                <div class="search-strip">
+                  <span class="search-text">75,539 journals, proceedings &amp; book series</span>
+                  <span class="search-go">Filter</span>
+                </div>
+                <div class="result-card">
+                  <div>
+                    <div class="result-title">Nature Medicine</div>
+                    <div class="result-meta">ISSN 1546-170X · Springer Nature · Active Scopus</div>
+                    <div class="result-badges">
+                      <span class="status-pill"><span class="dot"></span>Q1 · Top 1%</span>
+                      <span class="neutral-pill">H-index 618</span>
+                      <span class="neutral-pill">Rank #42 / 32,193</span>
+                    </div>
+                  </div>
+                  <div class="score-box tabular">
+                    <div class="score-num">14.8</div>
+                    <div class="score-cap">SJR 2025</div>
+                  </div>
+                </div>
+                <div class="result-card">
+                  <div>
+                    <div class="result-title">NeurIPS (Conference Proceedings)</div>
+                    <div class="result-meta">Computer Science · Machine Learning · CORE 2026</div>
+                    <div class="result-badges">
+                      <span class="status-pill"><span class="dot"></span>CORE A*</span>
+                      <span class="neutral-pill">Flagship venue</span>
+                    </div>
+                  </div>
+                  <div class="score-box tabular">
+                    <div class="score-num">A*</div>
+                    <div class="score-cap">CORE tier</div>
+                  </div>
+                </div>
+                <div class="result-card">
+                  <div>
+                    <div class="result-title">Scientometrics</div>
+                    <div class="result-meta">ISSN 1588-2861 · Information Science · Active Scopus</div>
+                    <div class="result-badges">
+                      <span class="status-pill"><span class="dot"></span>Q1 · Active</span>
+                      <span class="neutral-pill">DOAJ Check</span>
+                    </div>
+                  </div>
+                  <div class="score-box tabular">
+                    <div class="score-num">1.42</div>
+                    <div class="score-cap">SJR 2025</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Tab 3: Literature Review -->
+              <div class="mockup-pane" data-mockup-pane="review" hidden>
+                <div class="spark-panel">
+                  <div>
+                    <div class="spark-label">Saved Literature Review matrix</div>
+                    <div class="spark-val tabular">9 structured columns · synced to CSV &amp; XLSX</div>
+                  </div>
+                  <span class="status-pill"><span class="dot"></span>Auto-synced</span>
+                </div>
+                <div class="result-card">
+                  <div>
+                    <div class="result-title">Clinical imaging triage</div>
+                    <div class="result-meta">Nature Medicine · 2025 · Multi-center ViT cohort</div>
+                    <div class="result-badges">
+                      <span class="status-pill"><span class="dot"></span>Approved</span>
+                      <span class="neutral-pill">High relevance</span>
+                    </div>
+                  </div>
+                  <div class="score-box tabular">
+                    <div class="score-num">Q1</div>
+                    <div class="score-cap">DOI linked</div>
+                  </div>
+                </div>
+                <div class="result-card">
+                  <div>
+                    <div class="result-title">Citation normalization in AI</div>
+                    <div class="result-meta">Scientometrics · 2024 · Field-weighted regression</div>
+                    <div class="result-badges">
+                      <span class="status-pill"><span class="dot"></span>Approved</span>
+                      <span class="neutral-pill">CSV + XLSX</span>
+                    </div>
+                  </div>
+                  <div class="score-box tabular">
+                    <div class="score-num">Q1</div>
+                    <div class="score-cap">DOI linked</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Logo Cloud -->
+    <section class="logo-cloud" aria-label="Integrated scholarly registries">
+      <div class="container">
+        <p class="logo-caption">Grounded in authoritative scholarly registries and local ranking indices</p>
+        <div class="logos-row">
+          <span class="registry-mark">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5.5" /><path d="M8 2.5v11M2.5 8h11" /></svg>
+            OpenAlex
+          </span>
+          <span class="registry-mark">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5" /><path d="M5.5 10.5v-3M8 10.5v-5M10.5 10.5v-2" /></svg>
+            SCImago
+          </span>
+          <span class="registry-mark">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 2L13.5 5v6L8 14 2.5 11V5L8 2z" /></svg>
+            Scopus
+          </span>
+          <span class="registry-mark">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="5.5" cy="8" r="3" /><circle cx="10.5" cy="8" r="3" /></svg>
+            Crossref
+          </span>
+          <span class="registry-mark">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 2.5L13.5 8 8 13.5 2.5 8 8 2.5z" /></svg>
+            CORE 2026
+          </span>
+          <span class="registry-mark">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 4.5h10v7H3z" /><path d="M5.5 8h5" /></svg>
+            DOAJ
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Features -->
+    <section class="band" id="features">
+      <div class="container">
+        <div class="section-head-center">
+          <h2>One workspace for research rigor</h2>
+          <p>Replace scattered tabs of quartiles, spreadsheets, and PDF notes with a single local-first review workflow.</p>
+        </div>
+
+        <div class="feature-rows">
+          <!-- Row 1 -->
+          <div class="feature-row">
+            <div class="feature-media">
+              <div class="feature-stage">
+                <div class="ui-frame">
+                  <div class="ui-frame-head">
+                    <span>Composite Quality Score</span>
+                    <span class="status-pill"><span class="dot"></span>94 / 100</span>
+                  </div>
+                  <div class="ui-frame-body tabular">
+                    <div class="split-bar-row">
+                      <div class="split-bar-meta"><span>Venue Prestige</span><span>58 / 60</span></div>
+                      <div class="track"><div class="fill" style="width:96%"></div></div>
+                    </div>
+                    <div class="split-bar-row">
+                      <div class="split-bar-meta"><span>Paper Impact (FWCI &amp; percentiles)</span><span>36 / 40</span></div>
+                      <div class="track"><div class="fill soft" style="width:90%"></div></div>
+                    </div>
+                    <div class="cat-grid">
+                      <div class="cat-item"><span>Medicine (misc.)</span><strong>Q1</strong></div>
+                      <div class="cat-item"><span>Radiology &amp; Imaging</span><strong>Q1</strong></div>
+                      <div class="cat-item"><span>Global SJR rank</span><strong>#42 / 32,193</strong></div>
+                      <div class="cat-item"><span>Coverage check</span><strong class="cat-active">Active</strong></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="feature-text">
+              <h3>Transparent quality scoring</h3>
+              <p>Every paper breaks down into Venue Prestige (0–60) and Paper Impact (0–40), paired with official SCImago category quartiles, CORE conference tiers, retraction checks, and suspected-hijacked warnings.</p>
+              <a href="/" class="text-link">Inspect scoring model <span aria-hidden="true">→</span></a>
+            </div>
+          </div>
+
+          <!-- Row 2 -->
+          <div class="feature-row reverse">
+            <div class="feature-media">
+              <div class="feature-stage">
+                <div class="ui-frame">
+                  <div class="ui-frame-head">
+                    <span>Evaluate Input</span>
+                    <span class="neutral-pill">Ready to approve</span>
+                  </div>
+                  <div class="ui-frame-body">
+                    <div class="ingest-modes" role="group" aria-label="Input mode preview">
+                      <button type="button" class="mode-pill active" aria-pressed="true" data-ingest-mode="screenshot">Screenshot</button>
+                      <button type="button" class="mode-pill" aria-pressed="false" data-ingest-mode="pdf">PDF</button>
+                      <button type="button" class="mode-pill" aria-pressed="false" data-ingest-mode="doi">DOI / URL</button>
+                      <button type="button" class="mode-pill" aria-pressed="false" data-ingest-mode="abstract">Abstract</button>
+                    </div>
+                    <div class="kv-list" id="ingest-kv-list">
+                      <div class="kv-row"><span class="kv-k">Title</span><span class="kv-v">Sparse attention for long-horizon forecasting</span></div>
+                      <div class="kv-row"><span class="kv-k">Venue</span><span class="kv-v">NeurIPS 2025 · CORE A*</span></div>
+                      <div class="kv-row"><span class="kv-k">Method</span><span class="kv-v">Segmented causal masking across 6 benchmarks</span></div>
+                      <div class="kv-row"><span class="kv-k">Status</span><span class="kv-v kv-v-status">Matched locally · No retraction flags</span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="feature-text">
+              <h3>Multimodal paper ingestion</h3>
+              <p>Drop a screenshot from a slide deck, upload a PDF, paste a DOI, or enter raw abstract text. ReFlow extracts the metadata, verifies the venue locally, and stages clean rows for your approval.</p>
+              <a href="/" class="text-link">Try paper evaluation <span aria-hidden="true">→</span></a>
+            </div>
+          </div>
+
+          <!-- Row 3 -->
+          <div class="feature-row">
+            <div class="feature-media">
+              <div class="feature-stage">
+                <div class="ui-frame">
+                  <div class="ui-frame-head">
+                    <span>Literature Review Table</span>
+                    <span class="status-pill"><span class="dot"></span>Auto-synced</span>
+                  </div>
+                  <div class="table-scroll">
+                    <table class="review-table tabular">
+                      <thead>
+                        <tr>
+                          <th>Paper &amp; Venue</th>
+                          <th>Year</th>
+                          <th>Methodology</th>
+                          <th>Rank</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td><strong>Clinical imaging triage</strong>Nature Medicine</td>
+                          <td>2025</td>
+                          <td>Multi-center ViT cohort</td>
+                          <td>Q1</td>
+                        </tr>
+                        <tr>
+                          <td><strong>Citation normalization</strong>Scientometrics</td>
+                          <td>2024</td>
+                          <td>Field-weighted regression</td>
+                          <td>Q1</td>
+                        </tr>
+                        <tr>
+                          <td><strong>Long-horizon forecasting</strong>NeurIPS</td>
+                          <td>2025</td>
+                          <td>Sparse causal attention</td>
+                          <td>A*</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div class="export-foot">
+                    <span>9 structured columns</span>
+                    <span>CSV · XLSX · Markdown</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="feature-text">
+              <h3>Spreadsheet-ready review table</h3>
+              <p>Approve candidate papers into a 9-column editable review matrix covering title, authors, journal, year, DOI, methodology, results, limitations, and relevance—synced continuously to CSV and Excel.</p>
+              <a href="/" class="text-link">Open review builder <span aria-hidden="true">→</span></a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Process -->
+    <section class="band" id="process">
+      <div class="container process-grid">
+        <div class="process-intro">
+          <h2>From query to review<br />in three steps</h2>
+          <p>All core discovery, local ranking lookups, and exports run immediately with zero API keys required.</p>
+        </div>
+
+        <ol class="steps">
+          <li class="step-item">
+            <span class="step-num">1</span>
+            <div>
+              <h3>Search across scholarly registries</h3>
+              <p>Query OpenAlex with automatic Crossref fallback, switch to arXiv mode, or paste a DOI directly to pull candidate papers in seconds.</p>
+            </div>
+          </li>
+          <li class="step-item">
+            <span class="step-num">2</span>
+            <div>
+              <h3>Inspect venue and paper signals</h3>
+              <p>Compare SCImago quartiles, 2015–2025 SJR trends, Scopus active coverage, CORE 2026 conference tiers, FWCI, and safety warnings side by side.</p>
+            </div>
+          </li>
+          <li class="step-item">
+            <span class="step-num">3</span>
+            <div>
+              <h3>Export a defensible review</h3>
+              <p>Approve verified entries into your 9-column Literature Review table and download formatted CSV, Excel, or Markdown outputs ready for submission.</p>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- 6. Testimonials -->
+    <section class="band">
+      <div class="container">
+        <div class="testimonials-head">
+          <h2>Trusted in serious reviews</h2>
+        </div>
+
+        <div>
+          <div class="quote-mark" aria-hidden="true">“</div>
+          <blockquote class="lead-quote">
+            We cut our screening check from three spreadsheets to one afternoon and still defend every quartile choice.
+          </blockquote>
+          <div class="author-row">
+            <span class="avatar-lg" style="background:#202024" aria-hidden="true">PR</span>
+            <div>
+              <div class="author-name">Dr. Priya Raman</div>
+              <div class="author-role">Senior Research Fellow, Clinical Informatics</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="quotes-subgrid">
+          <figure class="quote-card">
+            <div>
+              <div class="quote-mark" aria-hidden="true">“</div>
+              <p>Having 75,539 Scopus and SCImago records indexed locally means I can verify journals and conference tiers offline between lab meetings.</p>
+            </div>
+            <figcaption class="author-row">
+              <span class="avatar-lg" style="background:#4b4b52" aria-hidden="true">TK</span>
+              <div>
+                <div class="author-name">Tomasz Kowalski</div>
+                <div class="author-role">PhD Candidate, Medical Imaging</div>
+              </div>
+            </figcaption>
+          </figure>
+
+          <figure class="quote-card">
+            <div>
+              <div class="quote-mark" aria-hidden="true">“</div>
+              <p>Flagging discontinued coverage and suspected hijacked titles inline catches problems before doctoral students build a chapter around them.</p>
+            </div>
+            <figcaption class="author-row">
+              <span class="avatar-lg" style="background:#686870" aria-hidden="true">HL</span>
+              <div>
+                <div class="author-name">Hannah Lindholm</div>
+                <div class="author-role">Research Support Librarian</div>
+              </div>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. Pricing -->
+    <section class="band" id="pricing">
+      <div class="container">
+        <div class="section-head-center">
+          <h2>Plans that fit your research</h2>
+          <p>Start locally for free, or add collaborative review sync and institutional governance when your lab grows.</p>
+        </div>
+
+        <div class="pricing-grid">
+          <div class="plan-card">
+            <div class="plan-top">
+              <span class="plan-name">Open</span>
+            </div>
+            <div class="plan-price tabular">
+              <span class="price-amt">$0</span>
+              <span class="price-per">/ forever</span>
+            </div>
+            <p class="plan-desc">Everything included in the local ReFlow application with no API keys required.</p>
+            <a href="/" class="btn btn-secondary">Launch Open</a>
+            <ul class="plan-features">
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>75,539 local SCImago &amp; Scopus records</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>OpenAlex, Crossref &amp; arXiv discovery</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>CORE 2026 conference tier lookup</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>CSV, Excel &amp; Markdown exports</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Optional personal Gemini &amp; Elsevier keys</li>
+            </ul>
+          </div>
+
+          <div class="plan-card recommended">
+            <div class="plan-top">
+              <span class="plan-name">Lab</span>
+              <span class="status-pill"><span class="dot"></span>Recommended</span>
+            </div>
+            <div class="plan-price tabular">
+              <span class="price-amt">$14</span>
+              <span class="price-per">/ researcher</span>
+            </div>
+            <p class="plan-desc">For research groups running shared systematic reviews and multi-reviewer screening.</p>
+            <a href="/" class="btn btn-primary">Start Lab trial</a>
+            <ul class="plan-features">
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Everything in Open</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Shared Literature Review workspaces</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Saved query cohorts &amp; citation alerts</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Team CiteScore &amp; Gemini key profiles</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Versioned export snapshots</li>
+            </ul>
+          </div>
+
+          <div class="plan-card">
+            <div class="plan-top">
+              <span class="plan-name">Department</span>
+            </div>
+            <div class="plan-price tabular">
+              <span class="price-amt">$32</span>
+              <span class="price-per">/ researcher</span>
+            </div>
+            <p class="plan-desc">For university libraries and departments requiring SSO and private ranking mirrors.</p>
+            <a href="/" class="btn btn-secondary">Contact team</a>
+            <ul class="plan-features">
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Everything in Lab</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>SAML SSO &amp; role permissions</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Private SCImago &amp; CORE mirror sync</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Audit logs for review decisions</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Annual invoice billing</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. FAQ -->
+    <section class="band" id="faq">
+      <div class="container faq-grid">
+        <div class="faq-intro">
+          <h2>Questions<br />from researchers</h2>
+          <p>Answers on local datasets, API keys, scoring transparency, and export compatibility.</p>
+          <a href="/" class="text-link">Open workspace <span aria-hidden="true">→</span></a>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary class="faq-trigger">
+              <span>Do I need API keys to use ReFlow?</span>
+              <span class="faq-icon" aria-hidden="true">
+                <svg class="icon-plus" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                <svg class="icon-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+              </span>
+            </summary>
+            <div class="faq-panel">
+              No. Search via OpenAlex and Crossref, arXiv lookup, all 75,539 local SCImago/Scopus records, CORE 2026 conference tiers, and CSV/Excel/Markdown exports work out of the box with zero configuration.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary class="faq-trigger">
+              <span>How is the 0–100 composite quality score calculated?</span>
+              <span class="faq-icon" aria-hidden="true">
+                <svg class="icon-plus" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                <svg class="icon-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+              </span>
+            </summary>
+            <div class="faq-panel">
+              Every score splits transparently into Venue Prestige (0–60, drawn from SCImago quartile, SJR rank, Scopus coverage status, and CORE tier) and Paper Impact (0–40, drawn from FWCI, citation percentiles, and policy mentions).
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary class="faq-trigger">
+              <span>How fresh is the local journal rankings database?</span>
+              <span class="faq-icon" aria-hidden="true">
+                <svg class="icon-plus" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                <svg class="icon-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+              </span>
+            </summary>
+            <div class="faq-panel">
+              The pre-built SQLite index spans SCImago releases from 1999 through 2025 (32,193 active ranked venues in 2025) plus 987 CORE 2026 conference entries, and can be rebuilt locally via the included script.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary class="faq-trigger">
+              <span>What happens when I evaluate a screenshot or PDF?</span>
+              <span class="faq-icon" aria-hidden="true">
+                <svg class="icon-plus" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                <svg class="icon-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+              </span>
+            </summary>
+            <div class="faq-panel">
+              ReFlow parses text locally with OCR (or optional Gemini vision when you add a key in Settings), matches the venue against the rankings index, and shows the extracted fields so you approve every row before saving.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary class="faq-trigger">
+              <span>Can I bring an existing Elsevier or OpenAlex key?</span>
+              <span class="faq-icon" aria-hidden="true">
+                <svg class="icon-plus" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                <svg class="icon-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+              </span>
+            </summary>
+            <div class="faq-panel">
+              Yes. Optional keys in the Settings tab unlock official Elsevier CiteScore and SNIP lookups, higher daily OpenAlex request quotas, and AI vision extraction for dense screenshots.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary class="faq-trigger">
+              <span>Where is my literature review table stored?</span>
+              <span class="faq-icon" aria-hidden="true">
+                <svg class="icon-plus" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                <svg class="icon-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+              </span>
+            </summary>
+            <div class="faq-panel">
+              Entries stay in your local SQLite database and auto-sync to literature_review.csv and literature_review.xlsx on disk. Export clean Markdown tables directly whenever you draft a manuscript.
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- 9. Closing Banner -->
+    <section class="closing">
+      <div class="container closing-inner">
+        <h2>Review literature with confidence.</h2>
+        <div class="closing-actions">
+          <a href="/" class="btn btn-inverse-primary">Launch ReFlow</a>
+          <a href="#features" class="btn btn-inverse-secondary">See features</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 10. Footer -->
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-about">
+          <a href="#top" class="brand">
+            <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+              <rect width="28" height="28" rx="8" fill="#141314" />
+              <path d="M8 10.5H20" stroke="#fcfcfd" stroke-width="2" stroke-linecap="round" />
+              <path d="M8 15H16" stroke="#fcfcfd" stroke-width="2" stroke-linecap="round" />
+              <path d="M8 19.5H12.5" stroke="#fcfcfd" stroke-width="2" stroke-linecap="round" />
+            </svg>
+            <span>ReFlow</span>
+          </a>
+          <p>Research paper discovery, SCImago quartiles, Scopus rankings, and structured literature review tooling.</p>
+        </div>
+
+        <div class="footer-col">
+          <h4>Product</h4>
+          <ul>
+            <li><a href="/">Find Papers</a></li>
+            <li><a href="/">Journal Rankings</a></li>
+            <li><a href="/">Evaluate Input</a></li>
+            <li><a href="/">Literature Review</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h4>Registries</h4>
+          <ul>
+            <li><a href="#features">SCImago 1999–2025</a></li>
+            <li><a href="#features">Scopus Index Status</a></li>
+            <li><a href="#features">CORE 2026 Tiers</a></li>
+            <li><a href="#features">OpenAlex &amp; Crossref</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h4>Resources</h4>
+          <ul>
+            <li><a href="#process">How it works</a></li>
+            <li><a href="#pricing">Plans</a></li>
+            <li><a href="#faq">FAQ</a></li>
+            <li><a href="/">API Settings</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <div>
+          <span>© 2026 ReFlow</span>
+          <span> · Local index built from SCImago 1999–2025 &amp; CORE 2026. Quotes and Lab/Department tiers are illustrative.</span>
+        </div>
+        <div class="footer-social">
+          <a href="/">GitHub</a>
+          <a href="/">Status</a>
+          <a href="mailto:hello@reflow.local">Email</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/js/landing.js"></script>
+</body>
+</html>

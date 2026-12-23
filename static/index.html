@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ReFlow — Research Paper Discovery &amp; Quality Intelligence</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            display: ['Host Grotesk', 'system-ui', 'sans-serif'],
+            sans: ['Instrument Sans', 'system-ui', 'sans-serif'],
+          }
+        }
+      }
+    }
+  </script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <link rel="stylesheet" href="/css/style.css?v=5">
+</head>
+<body class="flex flex-col bg-[#fcfcfd] text-[#141314]">
+
+  <!-- Header — exact match to landing.html -->
+  <header class="app-header">
+    <div class="app-header-inner">
+      <a href="/landing.html" class="inline-flex items-center gap-2.5 shrink-0" aria-label="ReFlow overview">
+        <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect width="28" height="28" rx="8" fill="#141314"/>
+          <path d="M8 10.5H20" stroke="#fcfcfd" stroke-width="2" stroke-linecap="round"/>
+          <path d="M8 15H16" stroke="#fcfcfd" stroke-width="2" stroke-linecap="round"/>
+          <path d="M8 19.5H12.5" stroke="#fcfcfd" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <span class="font-display text-[18px] font-medium tracking-[-0.02em] text-[#141314]">ReFlow</span>
+      </a>
+
+      <nav class="app-nav" aria-label="Workspace navigation">
+        <button id="tab-discover-btn" onclick="switchTab('discover')" class="nav-tab-active">
+          <span>Find Papers</span>
+        </button>
+        <button id="tab-venues-btn" onclick="switchTab('venues')" class="nav-tab">
+          <span>Journal Rankings</span>
+        </button>
+        <button id="tab-evaluator-btn" onclick="switchTab('evaluator')" class="nav-tab">
+          <span>Evaluate Input</span>
+        </button>
+        <button id="tab-table-btn" onclick="switchTab('table')" class="nav-tab">
+          <span>Literature Review</span>
+          <span id="nav-count-badge" class="neutral-pill !h-[20px] !px-2 !text-[11px] tabular-nums">0</span>
+        </button>
+      </nav>
+
+      <div class="flex items-center gap-2 shrink-0">
+        <a href="/landing.html" class="btn-pill-secondary !h-9 !px-4 !text-[13px] hidden md:inline-flex">Overview</a>
+        <button id="tab-settings-btn" onclick="switchTab('settings')" title="API & Export Settings" aria-label="Settings" class="nav-icon-btn">
+          <i data-lucide="settings" class="w-4 h-4"></i>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 w-full max-w-[1248px] mx-auto px-6 py-12 md:py-16">
+
+    <!-- ============================================================ -->
+    <!-- TAB 1: FIND & RANK RESEARCH PAPERS                           -->
+    <!-- ============================================================ -->
+    <section id="tab-discover" class="space-y-12">
+
+      <!-- Editorial Split Opening matching landing.html Hero proportions -->
+      <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] gap-10 lg:gap-14 items-start">
+        <div class="space-y-6">
+          <h1 class="font-display text-[48px] sm:text-[60px] font-medium text-[#141314] leading-[1.02] tracking-[-0.032em]">
+            Rank papers<br />with real clarity
+          </h1>
+          <p class="text-[17px] text-[#454545] leading-[1.55] max-w-[44ch]">
+            Search OpenAlex, Crossref, or arXiv and inspect SCImago quartiles, Scopus coverage, CORE 2026 tiers, and citation percentiles in one workspace.
+          </p>
+
+          <!-- Landing-page style metrics row -->
+          <div class="hero-metrics">
+            <div>
+              <div class="hero-metric-val" id="kpi-active-venues">32,193</div>
+              <div class="hero-metric-label">active 2025 venues</div>
+            </div>
+            <div>
+              <div class="hero-metric-val" id="kpi-q1-venues">9,470</div>
+              <div class="hero-metric-label">Q1 top-quartile</div>
+            </div>
+            <div>
+              <div class="hero-metric-val" id="kpi-core-confs">987</div>
+              <div class="hero-metric-label">CORE 2026 tiers</div>
+            </div>
+            <div>
+              <div class="hero-metric-val" id="kpi-saved-papers">0</div>
+              <div class="hero-metric-label">saved in review</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Framed Command Search Panel (matches landing.html hero browser frame!) -->
+        <div class="framed-panel shadow-[0_20px_50px_-28px_rgba(20,19,20,0.14)]">
+          <div class="h-9 bg-[#f4f3f4] border-b border-[#e8e8ea] px-3.5 flex items-center justify-between">
+            <div class="flex items-center gap-1.5" aria-hidden="true">
+              <span class="w-2 h-2 rounded-full bg-[#a8a8af]"></span>
+              <span class="w-2 h-2 rounded-full bg-[#cfcfd4]"></span>
+              <span class="w-2 h-2 rounded-full bg-[#cfcfd4]"></span>
+            </div>
+            <span class="hidden sm:inline text-[11px] text-[#5c5c5c] bg-[#fcfcfd] border border-[#e8e8ea] rounded-full px-3 py-0.5">Find &amp; Rank Papers</span>
+            <span id="rankings-meta-pill" class="status-pill !h-[20px] !text-[10.5px] !px-2">
+              <span class="dot"></span><span>Index ready</span>
+            </span>
+          </div>
+
+          <div class="p-5 bg-[#fafafb] space-y-4">
+            <form onsubmit="handleSearchSubmit(event)" class="search-strip">
+              <i data-lucide="search" class="w-4 h-4 text-[#5c5c5c] shrink-0 hidden sm:block"></i>
+              <input
+                type="text"
+                id="discover-query-input"
+                class="search-bare"
+                placeholder="Topic, title, author, or DOI (e.g. 10.1038/s41586-020-2649-2)"
+              >
+              <button type="submit" id="discover-search-btn" class="btn-pill-primary !h-9 !px-5 !text-[13px] shrink-0">
+                Find &amp; Rank
+              </button>
+            </form>
+
+            <!-- Toggle Filter Chips -->
+            <div class="flex flex-wrap items-center gap-1.5">
+              <label class="toggle-chip"><input type="checkbox" id="filter-scopus-only" onchange="applyDiscoverFilters()"><span>Scopus Active</span></label>
+              <label class="toggle-chip"><input type="checkbox" id="filter-oa-only" onchange="applyDiscoverFilters()"><span>Open Access</span></label>
+              <label class="toggle-chip"><input type="checkbox" id="filter-no-preprints" onchange="applyDiscoverFilters()"><span>No Preprints</span></label>
+              <label class="toggle-chip"><input type="checkbox" id="filter-core-only" onchange="applyDiscoverFilters()"><span>CWTS Core</span></label>
+            </div>
+
+            <!-- Compact Select Controls -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-[#e8e8ea]">
+              <select id="filter-quartile" onchange="applyDiscoverFilters()" aria-label="Quartile" class="h-9 rounded-lg px-2.5 text-[12px] font-medium">
+                <option value="all">All quartiles</option>
+                <option value="Q1">Q1 / CORE A*</option>
+                <option value="Q1-Q2">Q1–Q2 / A*–A</option>
+                <option value="Q2">Q2 / CORE A</option>
+                <option value="Q3">Q3 / CORE B</option>
+                <option value="Q4">Q4 / CORE C</option>
+                <option value="ranked">Any ranked</option>
+              </select>
+
+              <select id="filter-sort" onchange="applyDiscoverFilters()" aria-label="Sort by" class="h-9 rounded-lg px-2.5 text-[12px] font-medium">
+                <option value="relevance">Relevance</option>
+                <option value="quality">Quality Score</option>
+                <option value="citations">Most Cited</option>
+                <option value="fwci">FWCI</option>
+                <option value="newest">Newest</option>
+              </select>
+
+              <select id="filter-provider" onchange="applyDiscoverFilters()" aria-label="Provider" class="h-9 rounded-lg px-2.5 text-[12px] font-medium">
+                <option value="auto">Auto (OpenAlex)</option>
+                <option value="openalex">OpenAlex</option>
+                <option value="crossref">Crossref</option>
+                <option value="arxiv">arXiv</option>
+              </select>
+
+              <div class="inline-flex items-center gap-1 h-9 px-2 rounded-lg border border-[#dddddd] bg-[#fcfcfd] text-[12px]">
+                <input type="number" id="filter-year-from" placeholder="From" min="1900" max="2026" class="filter-year-input w-full text-[#141314]">
+                <span class="text-[#a0a0a8]">–</span>
+                <input type="number" id="filter-year-to" placeholder="To" min="1900" max="2026" class="filter-year-input w-full text-[#141314]">
+              </div>
+            </div>
+
+            <!-- Quiet Example Queries -->
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-[#5c5c5c] pt-1">
+              <span>Try:</span>
+              <button type="button" onclick="runQuickQuery('large language models reasoning')" class="text-[#454545] hover:text-[#141314] underline decoration-[#d6d6dc] underline-offset-4 hover:decoration-[#141314]">LLM reasoning</button>
+              <button type="button" onclick="runQuickQuery('federated learning healthcare privacy')" class="text-[#454545] hover:text-[#141314] underline decoration-[#d6d6dc] underline-offset-4 hover:decoration-[#141314]">federated learning</button>
+              <button type="button" onclick="runQuickQuery('CRISPR gene editing clinical trials')" class="text-[#454545] hover:text-[#141314] underline decoration-[#d6d6dc] underline-offset-4 hover:decoration-[#141314]">CRISPR trials</button>
+              <button type="button" onclick="runQuickQuery('attention is all you need')" class="text-[#454545] hover:text-[#141314] underline decoration-[#d6d6dc] underline-offset-4 hover:decoration-[#141314]">attention is all you need</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Inset Stage Overview (exact match to landing.html Feature cards!) -->
+      <div id="discover-empty-state" class="grid grid-cols-1 lg:grid-cols-[1.3fr_0.7fr] gap-6 items-start">
+        <div class="inset-stage space-y-4">
+          <div class="flex items-baseline justify-between gap-4">
+            <h2 class="font-display text-[22px] font-medium text-[#141314]">Top-ranked 2025 venues</h2>
+            <button type="button" onclick="switchTab('venues')" class="text-[13px] font-medium text-[#141314] hover:underline underline-offset-4 whitespace-nowrap">Browse all →</button>
+          </div>
+          <div class="framed-panel">
+            <div class="overflow-x-auto">
+              <table class="w-full text-left text-[13px] border-collapse tabular-nums">
+                <thead class="bg-[#fafafb] border-b border-[#e8e8ea] text-[#5c5c5c] text-[12px] font-medium">
+                  <tr>
+                    <th class="py-2.5 px-4 w-16">Rank</th>
+                    <th class="py-2.5 px-4">Venue</th>
+                    <th class="py-2.5 px-4">Tier</th>
+                    <th class="py-2.5 px-4 text-right">SJR</th>
+                    <th class="py-2.5 px-4 text-right">H-index</th>
+                  </tr>
+                </thead>
+                <tbody id="home-top-venues-body" class="divide-y divide-[#ececef]">
+                  <tr><td colspan="5" class="py-8 px-4 text-center text-[#5c5c5c] text-xs">Loading top ranked venues...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="inset-stage space-y-4">
+          <div class="flex items-baseline justify-between gap-4">
+            <h2 class="font-display text-[22px] font-medium text-[#141314]">Your review table</h2>
+            <button type="button" onclick="switchTab('table')" class="text-[13px] font-medium text-[#141314] hover:underline underline-offset-4 whitespace-nowrap">Open matrix →</button>
+          </div>
+          <div id="home-saved-papers" class="space-y-2.5">
+            <p class="text-[13px] text-[#5c5c5c] py-6 text-center">Loading saved papers...</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Loading Indicator -->
+      <div id="discover-loading" class="hidden inset-stage text-center py-14 space-y-3">
+        <div class="w-8 h-8 border-2 border-[#dddddd] border-t-[#141314] rounded-full animate-spin mx-auto"></div>
+        <p class="text-sm font-medium text-[#141314]">Ranking scholarly papers against SCImago, Scopus &amp; CORE...</p>
+        <p class="text-xs text-[#5c5c5c]">Resolving ISSNs, active coverage, quartiles, and citation percentiles</p>
+      </div>
+
+      <!-- Search Results Summary Strip -->
+      <div id="discover-summary-bar" class="hidden flex flex-wrap items-center justify-between gap-3 py-4 border-y border-[#e8e8ea] text-xs">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <span id="discover-result-count" class="font-display font-medium text-[#141314] text-base"></span>
+          <span id="discover-provider-pill" class="neutral-pill"></span>
+        </div>
+        <div id="discover-summary-pills" class="flex flex-wrap items-center gap-2"></div>
+      </div>
+
+      <!-- Search Results List -->
+      <div id="discover-results-list" class="space-y-4"></div>
+
+      <!-- Pagination -->
+      <div id="discover-pagination" class="hidden flex items-center justify-between pt-4 border-t border-[#e8e8ea] text-xs">
+        <button id="prev-page-btn" onclick="changeDiscoverPage(-1)" class="btn-pill-secondary !h-9 disabled:opacity-40">
+          <i data-lucide="chevron-left" class="w-4 h-4"></i>
+          <span>Previous</span>
+        </button>
+        <span id="discover-page-info" class="text-[#5c5c5c] tabular-nums"></span>
+        <button id="next-page-btn" onclick="changeDiscoverPage(1)" class="btn-pill-secondary !h-9 disabled:opacity-40">
+          <span>Next</span>
+          <i data-lucide="chevron-right" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- TAB 2: JOURNAL & SCOPUS INDEX RANKINGS EXPLORER              -->
+    <!-- ============================================================ -->
+    <section id="tab-venues" class="hidden space-y-8">
+      <div class="max-w-2xl space-y-2.5">
+        <h1 class="font-display text-[40px] sm:text-[48px] font-medium text-[#141314] leading-[1.04] tracking-[-0.03em]">
+          Journal rankings
+        </h1>
+        <p class="text-[16px] text-[#454545]">
+          Search 75,539 Scopus and SCImago journals, proceedings, and book series by quartile, SJR score, H-index, ISSN, or subject area.
+        </p>
+      </div>
+
+      <div class="inset-stage space-y-5">
+        <div class="flex flex-col lg:flex-row lg:items-center gap-3">
+          <form onsubmit="handleVenueSearch(event)" class="search-strip flex-1">
+            <i data-lucide="search" class="w-4 h-4 text-[#5c5c5c] shrink-0 hidden sm:block"></i>
+            <input type="text" id="venue-query-input" class="search-bare" placeholder="Journal title, ISSN, publisher, or subject category">
+            <button type="submit" class="btn-pill-primary !h-9 !px-5 !text-[13px] shrink-0">Search</button>
+          </form>
+
+          <div class="flex flex-wrap items-center gap-2 text-[12px]">
+            <label class="toggle-chip"><input type="checkbox" id="venue-oa-check" onchange="loadVenues(0)"><span>Open Access</span></label>
+            <label class="toggle-chip"><input type="checkbox" id="venue-active-check" checked onchange="loadVenues(0)"><span>Active 2025</span></label>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2.5 text-[12.5px]">
+          <select id="venue-quartile-select" onchange="loadVenues(0)" class="h-9 rounded-full px-3.5 font-medium">
+            <option value="">All quartiles</option>
+            <option value="Q1">Q1 (Top 25%)</option>
+            <option value="Q2">Q2 (25–50%)</option>
+            <option value="Q3">Q3 (50–75%)</option>
+            <option value="Q4">Q4 (75–100%)</option>
+          </select>
+
+          <select id="venue-area-select" onchange="loadVenues(0)" class="h-9 rounded-full px-3.5 font-medium max-w-[220px]">
+            <option value="">All subject areas</option>
+            <option value="Computer Science">Computer Science</option>
+            <option value="Medicine">Medicine</option>
+            <option value="Engineering">Engineering</option>
+            <option value="Biochemistry, Genetics and Molecular Biology">Biochemistry &amp; Molecular Biology</option>
+            <option value="Mathematics">Mathematics</option>
+            <option value="Physics and Astronomy">Physics and Astronomy</option>
+            <option value="Chemistry">Chemistry</option>
+            <option value="Materials Science">Materials Science</option>
+            <option value="Environmental Science">Environmental Science</option>
+            <option value="Social Sciences">Social Sciences</option>
+            <option value="Business, Management and Accounting">Business &amp; Management</option>
+            <option value="Economics, Econometrics and Finance">Economics &amp; Finance</option>
+            <option value="Neuroscience">Neuroscience</option>
+            <option value="Agricultural and Biological Sciences">Agricultural &amp; Biological</option>
+            <option value="Arts and Humanities">Arts and Humanities</option>
+            <option value="Energy">Energy</option>
+          </select>
+
+          <select id="venue-type-select" onchange="loadVenues(0)" class="h-9 rounded-full px-3.5 font-medium">
+            <option value="">All types</option>
+            <option value="journal">Journals only</option>
+            <option value="conference and proceedings">Conferences</option>
+            <option value="book series">Book series</option>
+            <option value="trade journal">Trade journals</option>
+          </select>
+
+          <select id="venue-sort-select" onchange="loadVenues(0)" class="h-9 rounded-full px-3.5 font-medium">
+            <option value="rank">Sort: Global rank</option>
+            <option value="sjr">Sort: SJR score</option>
+            <option value="h_index">Sort: H-index</option>
+            <option value="citations_2yr">Sort: 2-Yr Cit/Doc</option>
+            <option value="overton">Sort: Policy citations</option>
+          </select>
+
+          <span id="venue-total-label" class="ml-auto text-[#5c5c5c] tabular-nums"></span>
+        </div>
+
+        <div class="framed-panel">
+          <div class="overflow-x-auto max-h-[650px]">
+            <table class="w-full text-left text-[13px] border-collapse tabular-nums">
+              <thead class="sticky top-0 bg-[#fafafb] z-20 border-b border-[#e8e8ea] text-[#5c5c5c] text-[12px] font-medium">
+                <tr>
+                  <th class="py-3 px-4">Rank</th>
+                  <th class="py-3 px-4 min-w-[260px]">Venue &amp; Publisher</th>
+                  <th class="py-3 px-4">Quartile</th>
+                  <th class="py-3 px-4 text-right">SJR</th>
+                  <th class="py-3 px-4 text-right">H-Index</th>
+                  <th class="py-3 px-4 text-right">2-Yr Cit/Doc</th>
+                  <th class="py-3 px-4">Coverage</th>
+                  <th class="py-3 px-4 min-w-[200px]">Categories</th>
+                  <th class="py-3 px-4 text-right">Profile</th>
+                </tr>
+              </thead>
+              <tbody id="venues-table-body" class="divide-y divide-[#ececef]"></tbody>
+            </table>
+          </div>
+          <div class="framed-foot">
+            <button id="venue-prev-btn" onclick="changeVenuePage(-1)" class="btn-pill-secondary !h-8 !px-3.5 !text-xs disabled:opacity-40">Previous</button>
+            <span id="venue-page-label" class="tabular-nums"></span>
+            <button id="venue-next-btn" onclick="changeVenuePage(1)" class="btn-pill-secondary !h-8 !px-3.5 !text-xs disabled:opacity-40">Next</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- TAB 3: MULTIMODAL INPUT EVALUATOR (EXACT FEATURE 2 DNA)      -->
+    <!-- ============================================================ -->
+    <section id="tab-evaluator" class="hidden space-y-8">
+      <div class="max-w-2xl space-y-2.5">
+        <h1 class="font-display text-[40px] sm:text-[48px] font-medium text-[#141314] leading-[1.04] tracking-[-0.03em]">
+          Evaluate input
+        </h1>
+        <p class="text-[16px] text-[#454545]">
+          Drop a screenshot, upload a PDF, paste a DOI, or enter an abstract to verify rankings and stage rows for approval.
+        </p>
+      </div>
+
+      <div class="inset-stage">
+        <div class="framed-panel max-w-4xl">
+          <div class="framed-head">
+            <span>Evaluate Input</span>
+            <span class="neutral-pill">Local index ready</span>
+          </div>
+
+          <div class="p-6 space-y-5">
+            <div class="mode-switcher">
+              <button onclick="setInputMode('image')" id="mode-image-btn" class="mode-btn active">Screenshot</button>
+              <button onclick="setInputMode('text')" id="mode-text-btn" class="mode-btn">Abstract</button>
+              <button onclick="setInputMode('doi')" id="mode-doi-btn" class="mode-btn">DOI / URL</button>
+              <button onclick="setInputMode('pdf')" id="mode-pdf-btn" class="mode-btn">PDF</button>
+            </div>
+
+            <div id="input-container-image">
+              <div id="drop-zone" class="border border-dashed border-[#c7c7cf] hover:border-[#141314] rounded-xl p-12 text-center bg-[#fafafb] transition cursor-pointer relative">
+                <input type="file" id="file-input" accept="image/*,.pdf" class="absolute inset-0 opacity-0 cursor-pointer w-full h-full">
+                <div id="drop-zone-idle" class="flex flex-col items-center justify-center space-y-3">
+                  <div class="w-11 h-11 rounded-full bg-[#fcfcfd] border border-[#e8e8ea] flex items-center justify-center">
+                    <i data-lucide="upload" class="w-4 h-4 text-[#454545]"></i>
+                  </div>
+                  <div>
+                    <p class="text-[14.5px] font-medium text-[#141314]">Drop a paper screenshot, or <span class="underline underline-offset-4">browse files</span></p>
+                    <p class="text-xs text-[#5c5c5c] mt-1">PNG, JPG, WebP screenshots or PDF files</p>
+                  </div>
+                </div>
+                <div id="drop-zone-preview" class="hidden flex flex-col items-center space-y-3">
+                  <img id="preview-img" class="max-h-56 rounded-xl border border-[#dddddd] object-contain" alt="Paper Screenshot Preview">
+                  <p id="preview-filename" class="text-xs text-[#454545]"></p>
+                  <button type="button" onclick="clearSelectedFile(event)" class="text-xs text-[#991b1b] hover:underline font-medium">Remove &amp; choose another</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="input-container-text" class="hidden space-y-2">
+              <label class="text-[13px] font-medium text-[#454545]">Paste paper title, authors, journal, and abstract</label>
+              <textarea id="text-input" rows="7" class="w-full rounded-xl p-4 text-[14px]" placeholder="Paste title, authors, journal, and abstract..."></textarea>
+            </div>
+
+            <div id="input-container-doi" class="hidden space-y-2">
+              <label class="text-[13px] font-medium text-[#454545]">Paper DOI or URL</label>
+              <input type="text" id="doi-input" class="w-full rounded-xl px-4 py-3 text-[14px]" placeholder="10.1038/s41586-020-2649-2">
+            </div>
+
+            <div id="input-container-pdf" class="hidden">
+              <div class="border border-dashed border-[#c7c7cf] hover:border-[#141314] rounded-xl p-12 text-center bg-[#fafafb] transition cursor-pointer relative">
+                <input type="file" id="pdf-file-input" accept=".pdf" class="absolute inset-0 opacity-0 cursor-pointer w-full h-full">
+                <div class="flex flex-col items-center justify-center space-y-3">
+                  <div class="w-11 h-11 rounded-full bg-[#fcfcfd] border border-[#e8e8ea] flex items-center justify-center">
+                    <i data-lucide="file-text" class="w-4 h-4 text-[#454545]"></i>
+                  </div>
+                  <p class="text-[14.5px] font-medium text-[#141314]">Select or drop a research paper PDF</p>
+                  <p id="pdf-filename" class="text-xs text-[#5c5c5c]"></p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="framed-foot">
+            <span class="inline-flex items-center gap-1.5">
+              <i data-lucide="shield-check" class="w-4 h-4 text-[#1e40af]"></i>
+              Verified locally against SCImago 2025, Scopus Source IDs &amp; CORE 2026
+            </span>
+            <button id="evaluate-btn" onclick="startEvaluation()" class="btn-pill-primary !h-9 !px-5 !text-[13px] disabled:opacity-50">
+              <span id="evaluate-btn-text">Generate report</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div id="loading-indicator" class="hidden inset-stage text-center py-14 space-y-3">
+        <div class="w-8 h-8 border-2 border-[#dddddd] border-t-[#141314] rounded-full animate-spin mx-auto"></div>
+        <h3 class="font-display text-base font-medium text-[#141314]">Analyzing paper &amp; evaluating rankings...</h3>
+        <p id="loading-subtext" class="text-xs text-[#5c5c5c]">Cross-referencing Scopus, Clarivate, SCImago 2025, and CORE rankings...</p>
+      </div>
+
+      <!-- Evaluation Report Container -->
+      <div id="evaluation-report-card" class="hidden inset-stage space-y-6">
+        <div class="framed-panel p-6 flex flex-col md:flex-row md:items-start justify-between gap-4">
+          <div class="space-y-1.5">
+            <span class="status-pill"><span class="dot"></span>Evaluation report</span>
+            <h2 id="eval-paper-title" class="font-display text-2xl font-medium text-[#141314] pt-1 leading-tight"></h2>
+            <p id="eval-paper-authors" class="text-sm text-[#454545]"></p>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5c5c5c] tabular-nums">
+              <span id="eval-paper-venue" class="font-medium text-[#141314]"></span>
+              <span id="eval-paper-year"></span>
+              <span id="eval-paper-doi" class="text-[#1e40af]"></span>
+            </div>
+          </div>
+          <div id="credibility-badge-box" class="score-inset min-w-[220px]">
+            <p class="text-[11px] font-medium text-[#5c5c5c]">Quality Index</p>
+            <p id="eval-credibility-score" class="text-base font-medium mt-0.5 text-[#1e40af]"></p>
+            <p id="eval-quartile-badge" class="text-xs text-[#454545] mt-1 tabular-nums"></p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div class="framed-panel p-5 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="font-display font-medium text-[15px]">Scopus Index</h3>
+              <span id="scopus-status-pill" class="neutral-pill"></span>
+            </div>
+            <div class="space-y-2 text-[12.5px] pt-2 border-t border-[#ececef] tabular-nums">
+              <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Coverage</span><span id="scopus-status-text" class="font-medium text-[#141314] text-right"></span></div>
+              <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Global rank</span><span id="scopus-rank-text" class="font-medium text-[#141314]"></span></div>
+              <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Cit/Doc / CiteScore</span><span id="scopus-citescore-text" class="font-medium text-[#141314]"></span></div>
+              <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Source ID</span><span id="scopus-id-text" class="text-[#454545]"></span></div>
+            </div>
+            <p id="scopus-details-text" class="text-xs text-[#5c5c5c] leading-relaxed border-t border-[#ececef] pt-2.5"></p>
+            <a id="scopus-link-btn" href="#" target="_blank" rel="noopener noreferrer" class="inline-flex text-xs text-[#141314] hover:underline font-medium">Verify on Scopus →</a>
+          </div>
+
+          <div class="framed-panel p-5 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="font-display font-medium text-[15px]">WoS / CWTS &amp; Lists</h3>
+              <span id="wos-status-pill" class="neutral-pill"></span>
+            </div>
+            <div class="space-y-2 text-[12.5px] pt-2 border-t border-[#ececef] tabular-nums">
+              <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Standing</span><span id="wos-status-text" class="font-medium text-[#141314] text-right"></span></div>
+              <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">2-Yr Cit/Doc</span><span id="wos-if-text" class="font-medium text-[#141314]"></span></div>
+              <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Open Access</span><span id="wos-oa-text" class="text-[#454545]"></span></div>
+            </div>
+            <p id="wos-details-text" class="text-xs text-[#5c5c5c] leading-relaxed border-t border-[#ececef] pt-2.5"></p>
+            <a id="wos-link-btn" href="#" target="_blank" rel="noopener noreferrer" class="inline-flex text-xs text-[#141314] hover:underline font-medium">Verify on Clarivate →</a>
+          </div>
+
+          <div class="framed-panel p-5 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="font-display font-medium text-[15px]">SCImago (SJR)</h3>
+              <span id="scimago-status-pill" class="neutral-pill"></span>
+            </div>
+            <div class="space-y-2 text-[12.5px] pt-2 border-t border-[#ececef] tabular-nums">
+              <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Best quartile</span><span id="scimago-quartile-text" class="font-medium text-[#1e40af]"></span></div>
+              <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Journal H-index</span><span id="scimago-hindex-text" class="font-medium text-[#141314]"></span></div>
+              <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">SJR score</span><span id="scimago-sjr-text" class="text-[#454545]"></span></div>
+            </div>
+            <p id="scimago-details-text" class="text-xs text-[#5c5c5c] leading-relaxed border-t border-[#ececef] pt-2.5"></p>
+            <a id="scimago-link-btn" href="#" target="_blank" rel="noopener noreferrer" class="inline-flex text-xs text-[#141314] hover:underline font-medium">Verify on SCImagoJR →</a>
+          </div>
+        </div>
+
+        <div class="framed-panel p-6 space-y-2.5">
+          <h3 class="font-display text-sm font-medium text-[#141314]">Comparative synthesis</h3>
+          <div id="eval-comparative-text" class="text-sm text-[#454545] leading-relaxed space-y-2"></div>
+        </div>
+
+        <div id="permission-gate-box" class="framed-panel p-6 space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#e8e8ea] pb-4">
+            <div>
+              <h3 class="font-display text-lg font-medium text-[#141314]">Add to literature review table</h3>
+              <p class="text-xs text-[#5c5c5c] mt-0.5">Verify or edit the 9 columns before saving.</p>
+            </div>
+            <div class="flex gap-2">
+              <button onclick="discardPaper()" class="btn-pill-secondary !h-9 !px-4 !text-xs">Discard</button>
+              <button onclick="approveAndAddToTable()" class="btn-pill-primary !h-9 !px-5 !text-xs">Approve &amp; save</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+            <div class="space-y-1.5"><label class="font-medium text-[#454545]">Title</label><input type="text" id="field-title" class="w-full rounded-lg p-2.5"></div>
+            <div class="space-y-1.5"><label class="font-medium text-[#454545]">Author</label><input type="text" id="field-author" class="w-full rounded-lg p-2.5"></div>
+            <div class="space-y-1.5"><label class="font-medium text-[#454545]">Journal</label><input type="text" id="field-journal" class="w-full rounded-lg p-2.5"></div>
+            <div class="space-y-1.5"><label class="font-medium text-[#454545]">Year</label><input type="text" id="field-year" class="w-full rounded-lg p-2.5"></div>
+            <div class="space-y-1.5"><label class="font-medium text-[#454545]">DOI</label><input type="text" id="field-doi" class="w-full rounded-lg p-2.5"></div>
+            <div class="space-y-1.5"><label class="font-medium text-[#454545]">Relevance</label><input type="text" id="field-relevance" class="w-full rounded-lg p-2.5"></div>
+            <div class="md:col-span-2 lg:col-span-3 space-y-1.5"><label class="font-medium text-[#454545]">Methodology</label><textarea id="field-methodology" rows="2" class="w-full rounded-lg p-2.5"></textarea></div>
+            <div class="md:col-span-2 lg:col-span-3 space-y-1.5"><label class="font-medium text-[#454545]">Result</label><textarea id="field-result" rows="2" class="w-full rounded-lg p-2.5"></textarea></div>
+            <div class="md:col-span-2 lg:col-span-3 space-y-1.5"><label class="font-medium text-[#454545]">Limitations</label><textarea id="field-limitations" rows="2" class="w-full rounded-lg p-2.5"></textarea></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- TAB 4: LITERATURE REVIEW TABLE (EXACT FEATURE 3 DNA)         -->
+    <!-- ============================================================ -->
+    <section id="tab-table" class="hidden space-y-8">
+      <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div class="space-y-2">
+          <h1 class="font-display text-[40px] sm:text-[48px] font-medium text-[#141314] leading-[1.04] tracking-[-0.03em]">
+            Literature review
+          </h1>
+          <p class="text-[16px] text-[#454545]">9-column structured synthesis matrix synced live to CSV and Excel.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button onclick="exportData('xlsx')" class="btn-pill-secondary !h-9 !px-4 !text-xs">Excel</button>
+          <button onclick="exportData('csv')" class="btn-pill-secondary !h-9 !px-4 !text-xs">CSV</button>
+          <button onclick="exportData('markdown')" class="btn-pill-secondary !h-9 !px-4 !text-xs">Markdown</button>
+          <button onclick="openManualAddModal()" class="btn-pill-primary !h-9 !px-4 !text-xs">Add paper</button>
+        </div>
+      </div>
+
+      <div class="inset-stage space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="relative w-full sm:w-80">
+            <i data-lucide="search" class="w-4 h-4 text-[#5c5c5c] absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+            <input type="text" id="table-search-input" oninput="filterTable()" class="w-full h-9 rounded-full pl-10 pr-4 text-[13px]" placeholder="Filter saved papers...">
+          </div>
+          <span class="status-pill"><span class="dot"></span>Auto-synced</span>
+        </div>
+
+        <div class="framed-panel">
+          <div class="overflow-x-auto max-h-[660px]">
+            <table class="w-full text-left text-[12.5px] border-collapse tabular-nums">
+              <thead class="sticky top-0 bg-[#fafafb] z-20 border-b border-[#e8e8ea] text-[#5c5c5c] font-medium">
+                <tr>
+                  <th class="py-3 px-3.5 w-10 text-center">#</th>
+                  <th class="py-3 px-3.5 min-w-[230px]">Title</th>
+                  <th class="py-3 px-3.5 min-w-[140px]">Author</th>
+                  <th class="py-3 px-3.5 min-w-[150px]">Journal</th>
+                  <th class="py-3 px-3.5 w-16 text-center">Year</th>
+                  <th class="py-3 px-3.5 min-w-[125px]">DOI</th>
+                  <th class="py-3 px-3.5 min-w-[220px]">Methodology</th>
+                  <th class="py-3 px-3.5 min-w-[220px]">Result</th>
+                  <th class="py-3 px-3.5 min-w-[190px]">Limitations</th>
+                  <th class="py-3 px-3.5 min-w-[180px]">Relevance</th>
+                  <th class="py-3 px-3.5 min-w-[84px] text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="literature-table-body" class="divide-y divide-[#ececef] text-[#454545]"></tbody>
+            </table>
+          </div>
+          <div class="framed-foot">
+            <span id="table-row-count" class="tabular-nums">0 papers · 9 structured columns</span>
+            <span id="last-sync-time" class="tabular-nums">CSV · XLSX · Markdown</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- TAB 5: SETTINGS                                              -->
+    <!-- ============================================================ -->
+    <section id="tab-settings" class="hidden max-w-2xl mx-auto space-y-8">
+      <div class="space-y-2">
+        <h1 class="font-display text-[40px] sm:text-[48px] font-medium text-[#141314] leading-[1.04] tracking-[-0.03em]">
+          Settings
+        </h1>
+        <p class="text-[16px] text-[#454545]">
+          Core search, local rankings, and exports run with zero keys. Optional keys unlock higher quotas and official Elsevier CiteScore.
+        </p>
+      </div>
+
+      <div class="inset-stage">
+        <div class="framed-panel">
+          <div class="framed-head">
+            <span>API configuration</span>
+            <span class="neutral-pill">Stored locally</span>
+          </div>
+          <div class="p-6 space-y-5 text-[13px]">
+            <div class="space-y-1.5">
+              <div class="flex justify-between gap-2">
+                <label class="font-medium text-[#141314]">OpenAlex API Key</label>
+                <span id="openalex-status-label" class="text-[#5c5c5c] text-xs tabular-nums"></span>
+              </div>
+              <input type="password" id="settings-openalex-key" class="w-full rounded-lg p-3 text-sm" placeholder="Optional personal key...">
+              <p class="text-xs text-[#5c5c5c]">Free tier from openalex.org/settings/api for 1,000+ daily searches.</p>
+            </div>
+
+            <div class="space-y-1.5 pt-3 border-t border-[#ececef]">
+              <div class="flex justify-between gap-2">
+                <label class="font-medium text-[#141314]">Elsevier / Scopus API Key</label>
+                <span id="elsevier-status-label" class="text-[#5c5c5c] text-xs tabular-nums"></span>
+              </div>
+              <input type="password" id="settings-elsevier-key" class="w-full rounded-lg p-3 text-sm" placeholder="Optional Elsevier key...">
+              <p class="text-xs text-[#5c5c5c]">Unlocks official CiteScore and SNIP metrics via api.elsevier.com.</p>
+            </div>
+
+            <div class="space-y-1.5 pt-3 border-t border-[#ececef]">
+              <div class="flex justify-between gap-2">
+                <label class="font-medium text-[#141314]">Google Gemini API Key</label>
+                <span id="gemini-status-label" class="text-[#5c5c5c] text-xs tabular-nums"></span>
+              </div>
+              <input type="password" id="settings-gemini-key" class="w-full rounded-lg p-3 text-sm" placeholder="AIzaSy...">
+              <p class="text-xs text-[#5c5c5c]">Enables vision parsing for screenshots and abstract section extraction.</p>
+            </div>
+          </div>
+          <div class="framed-foot">
+            <span>Changes apply immediately to future requests.</span>
+            <button onclick="saveSettings()" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Save settings</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Footer — exact match to landing.html tone -->
+  <footer class="app-footer">
+    <div class="max-w-[1248px] mx-auto px-6 flex flex-wrap items-center justify-between gap-4 text-[13px] text-[#5c5c5c]">
+      <div class="flex flex-wrap items-center gap-3">
+        <a href="/landing.html" class="font-display font-medium text-[#141314]">ReFlow</a>
+        <span>·</span>
+        <span>Local index built from SCImago 1999–2025 &amp; CORE 2026.</span>
+      </div>
+      <div class="flex items-center gap-5">
+        <a href="/landing.html" class="hover:text-[#141314] transition">Landing page</a>
+        <button type="button" onclick="switchTab('venues')" class="hover:text-[#141314] transition">Rankings</button>
+        <button type="button" onclick="switchTab('settings')" class="hover:text-[#141314] transition">Settings</button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- MODAL: Paper & Venue Quality Inspector -->
+  <div id="details-modal" class="hidden fixed inset-0 z-50 bg-[#141314]/35 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6" onclick="if (event.target === this) closeModal()">
+    <div class="w-full max-w-[820px] rounded-2xl p-6 sm:p-7 max-h-[88vh] overflow-y-auto space-y-5 bg-[#fcfcfd] border border-[#dddddd] shadow-[0_28px_64px_-24px_rgba(20,19,20,0.22)]">
+      <div class="flex items-start justify-between border-b border-[#e8e8ea] pb-4 gap-4">
+        <h3 id="modal-title" class="font-display text-[22px] font-medium text-[#141314] leading-[1.2] tracking-[-0.02em]"></h3>
+        <button onclick="closeModal()" class="w-9 h-9 rounded-full border border-[#dddddd] bg-[#fcfcfd] hover:bg-[#f4f3f4] inline-flex items-center justify-center text-[#454545] hover:text-[#141314] shrink-0 transition" aria-label="Close modal">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div id="modal-content" class="space-y-4"></div>
+    </div>
+  </div>
+
+  <script src="/js/app.js?v=8"></script>
+  <script>lucide.createIcons();</script>
+</body>
+</html>

@@ -1,0 +1,423 @@
+from typing import Any, Dict, Optional
+
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .academic_api import batch_fetch_openalex_sources, search_papers
+from .config import BASE_DIR, load_config, save_config
+from .database import (
+    add_paper,
+    delete_paper,
+    export_to_csv,
+    export_to_excel,
+    export_to_markdown,
+    get_paper,
+    get_papers,
+    update_paper,
+)
+from .evaluator import evaluate_journal, evaluate_paper_quality
+from .extractor import extract_paper_info, extract_sections_from_abstract
+from .rankings import get_rankings_overview, lookup_sjr_venue, search_venues
+
+app = FastAPI(title="ReFlow - Research Paper Discovery, Quality Rankings & Literature Review")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+STATIC_DIR = BASE_DIR / "static"
+STATIC_DIR.mkdir(exist_ok=True)
+
+
+class PaperCreateRequest(BaseModel):
+    title: str
+    author: str
+    journal: str
+    year: str
+    doi: Optional[str] = ""
+    methodology: Optional[str] = ""
+    result: Optional[str] = ""
+    limitations: Optional[str] = ""
+    relevance: Optional[str] = ""
+    scopus_status: Optional[str] = "Unknown"
+    scopus_citescore: Optional[float] = None
+    wos_status: Optional[str] = "Unknown"
+    wos_impact_factor: Optional[float] = None
+    scimago_quartile: Optional[str] = "Unknown"
+    scimago_h_index: Optional[int] = None
+    credibility_score: Optional[str] = "Unverified"
+    evaluation_report: Optional[Dict[str, Any]] = None
+
+
+class PaperUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    author: Optional[str] = None
+    journal: Optional[str] = None
+    year: Optional[str] = None
+    doi: Optional[str] = None
+    methodology: Optional[str] = None
+    result: Optional[str] = None
+    limitations: Optional[str] = None
+    relevance: Optional[str] = None
+
+
+class ExtractFromSearchRequest(BaseModel):
+    title: str
+    abstract: Optional[str] = ""
+    topic: Optional[str] = ""
+    field: Optional[str] = ""
+
+
+class SettingsRequest(BaseModel):
+    gemini_api_key: Optional[str] = None
+    elsevier_api_key: Optional[str] = None
+    openalex_api_key: Optional[str] = None
+
+
+def _matches_quartile_filter(paper_eval: dict, quartile_filter: str) -> bool:
+    if not quartile_filter or quartile_filter == "all":
+        return True
+    q = (paper_eval.get("scimago") or {}).get("best_quartile") or "Unranked"
+    core = (paper_eval.get("core_conference") or {}).get("rank")
+    if quartile_filter == "Q1":
+        return q == "Q1" or core == "A*"
+    if quartile_filter == "Q2":
+        return q == "Q2" or core == "A"
+    if quartile_filter == "Q3":
+        return q == "Q3" or core == "B"
+    if quartile_filter == "Q4":
+        return q == "Q4" or core == "C"
+    if quartile_filter == "Q1-Q2":
+        return q in ("Q1", "Q2") or core in ("A*", "A")
+    if quartile_filter == "ranked":
+        return q in ("Q1", "Q2", "Q3", "Q4") or core in ("A*", "A", "B", "C")
+    return True
+
+
+@app.get("/api/papers/search")
+def discover_papers(
+    q: str = Query(..., min_length=1),
+    provider: str = Query("auto"),
+    year_from: Optional[int] = Query(None),
+    year_to: Optional[int] = Query(None),
+    quartile: str = Query("all"),
+    scopus_only: bool = Query(False),
+    open_access_only: bool = Query(False),
+    exclude_preprints: bool = Query(False),
+    core_only: bool = Query(False),
+    sort_by: str = Query("relevance"),
+    page: int = Query(1, ge=1, le=50),
+    per_page: int = Query(20, ge=1, le=50),
+):
+    """
+    Searches for research papers and enriches every result with authoritative
+    SCImago Quartiles, Scopus index rankings, CORE conference tiers, CWTS/DOAJ lists,
+    FWCI, citation percentiles, and composite quality scoring.
+    """
+    has_post_filter = (quartile and quartile != "all") or scopus_only
+    fetch_size = min(40, max(per_page, 35)) if (has_post_filter or sort_by == "quality") else per_page
+
+    api_sort = "relevance" if sort_by == "quality" else sort_by
+    raw = search_papers(
+        query=q,
+        provider=provider,
+        year_from=year_from,
+        year_to=year_to,
+        open_access_only=open_access_only,
+        exclude_preprints=exclude_preprints,
+        core_only=core_only,
+        sort_by=api_sort,
+        page=page,
+        per_page=fetch_size,
+    )
+
+    papers = raw.get("results", [])
+
+    # Batch-fetch OpenAlex source stats for venues not in local rankings.db (or all distinct OA source IDs)
+    oa_source_ids = []
+    for p in papers:
+        sid = ((p.get("source_data") or {}).get("id") or "").split("/")[-1]
+        if sid.startswith("S"):
+            oa_source_ids.append(sid)
+    oa_source_map = batch_fetch_openalex_sources(oa_source_ids) if oa_source_ids else {}
+
+    enriched = []
+    summary = {
+        "total_fetched": len(papers),
+        "q1": 0,
+        "q2": 0,
+        "q3": 0,
+        "q4": 0,
+        "core_ranked": 0,
+        "scopus_active": 0,
+        "open_access": 0,
+        "preprints": 0,
+        "retracted": 0,
+    }
+
+    for p in papers:
+        src = dict(p.get("source_data") or {})
+        sid = (src.get("id") or "").split("/")[-1]
+        if sid in oa_source_map:
+            merged_src = dict(oa_source_map[sid])
+            merged_src.update({k: v for k, v in src.items() if v is not None})
+            if oa_source_map[sid].get("summary_stats"):
+                merged_src["summary_stats"] = oa_source_map[sid]["summary_stats"]
+            src = merged_src
+
+        quality = evaluate_paper_quality(p, oa_source_override=src)
+        # Drop verbose source_data blob from JSON payload to keep API snappy
+        paper_clean = {k: v for k, v in p.items() if k != "source_data"}
+
+        best_q = (quality.get("scimago") or {}).get("best_quartile")
+        if best_q == "Q1":
+            summary["q1"] += 1
+        elif best_q == "Q2":
+            summary["q2"] += 1
+        elif best_q == "Q3":
+            summary["q3"] += 1
+        elif best_q == "Q4":
+            summary["q4"] += 1
+        core_obj = quality.get("core_conference")
+        if core_obj and core_obj.get("rank") in ("A*", "A", "B", "C"):
+            summary["core_ranked"] += 1
+        if (quality.get("scopus") or {}).get("is_indexed"):
+            summary["scopus_active"] += 1
+        if paper_clean.get("is_oa"):
+            summary["open_access"] += 1
+        if quality.get("is_preprint"):
+            summary["preprints"] += 1
+        if paper_clean.get("is_retracted"):
+            summary["retracted"] += 1
+
+        if scopus_only and not (quality.get("scopus") or {}).get("is_indexed"):
+            continue
+        if not _matches_quartile_filter(quality, quartile):
+            continue
+
+        enriched.append({"paper": paper_clean, "quality": quality})
+
+    if sort_by == "quality":
+        enriched.sort(
+            key=lambda item: (
+                item["quality"].get("quality_score") if item["quality"].get("quality_score") is not None else -1,
+                item["paper"].get("cited_by_count", 0),
+            ),
+            reverse=True,
+        )
+
+    return {
+        "success": True,
+        "query": q,
+        "provider": raw.get("provider", provider),
+        "fallback_from": raw.get("fallback_from"),
+        "error": raw.get("error"),
+        "total_remote": raw.get("total", len(enriched)),
+        "page": page,
+        "per_page": per_page,
+        "summary": summary,
+        "results": enriched[:per_page] if has_post_filter else enriched,
+    }
+
+
+@app.get("/api/venues/search")
+def browse_venues(
+    q: str = Query(""),
+    quartile: str = Query(""),
+    area: str = Query(""),
+    venue_type: str = Query(""),
+    open_access_only: bool = Query(False),
+    active_only: bool = Query(True),
+    sort_by: str = Query("rank"),
+    limit: int = Query(40, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    data = search_venues(
+        query=q,
+        quartile=quartile,
+        area=area,
+        venue_type=venue_type,
+        open_access_only=open_access_only,
+        active_only=active_only,
+        sort_by=sort_by,
+        limit=limit,
+        offset=offset,
+    )
+    return {"success": True, **data}
+
+
+@app.get("/api/venues/lookup")
+def lookup_venue_detail(
+    title: str = Query(""),
+    issn: str = Query(""),
+    source_id: str = Query(""),
+):
+    if not title and not issn and not source_id:
+        raise HTTPException(status_code=400, detail="Provide title, issn, or source_id")
+    if source_id and not title:
+        sjr_row = lookup_sjr_venue(source_id=source_id)
+        if sjr_row.get("found"):
+            title = sjr_row.get("title", "")
+            issn = issn or sjr_row.get("issn", "")
+    eval_data = evaluate_journal(journal_name=title, issn=issn or None, use_external_source_lookup=True)
+    return {"success": True, "evaluation": eval_data}
+
+
+@app.get("/api/rankings/overview")
+def rankings_overview():
+    return get_rankings_overview()
+
+
+@app.post("/api/papers/extract-from-search")
+def extract_search_paper_sections(req: ExtractFromSearchRequest):
+    sections = extract_sections_from_abstract(
+        title=req.title,
+        abstract=req.abstract or "",
+        topic=req.topic or "",
+        field=req.field or "",
+    )
+    return {"success": True, "sections": sections}
+
+
+@app.post("/api/evaluate")
+async def evaluate_input(
+    input_type: str = Form(...),
+    text_content: Optional[str] = Form(None),
+    doi: Optional[str] = Form(None),
+    file: Optional[UploadFile] = File(None),
+):
+    image_bytes = None
+    pdf_bytes = None
+    image_mime = "image/png"
+
+    if file:
+        content = await file.read()
+        filename = (file.filename or "").lower()
+        if filename.endswith(".pdf"):
+            pdf_bytes = content
+        else:
+            image_bytes = content
+            image_mime = file.content_type or "image/png"
+
+    extracted = extract_paper_info(
+        text=text_content,
+        image_bytes=image_bytes,
+        image_mime=image_mime,
+        pdf_bytes=pdf_bytes,
+        doi=doi,
+    )
+
+    evaluation = evaluate_paper_quality(
+        extracted,
+        oa_source_override=extracted.get("source_data"),
+    )
+    if not evaluation.get("scopus", {}).get("source_id"):
+        evaluation = evaluate_journal(
+            journal_name=extracted.get("journal", ""),
+            issn=extracted.get("issn_list") or extracted.get("issn", ""),
+            oa_source_hint=extracted.get("source_data"),
+            use_external_source_lookup=True,
+        )
+
+    paper_clean = {k: v for k, v in extracted.items() if k != "source_data"}
+    return {
+        "success": True,
+        "paper": paper_clean,
+        "evaluation": evaluation,
+    }
+
+
+@app.get("/api/papers")
+def list_papers(search: Optional[str] = None):
+    return {"papers": get_papers(search=search)}
+
+
+@app.post("/api/papers")
+def create_paper(data: PaperCreateRequest):
+    paper_id = add_paper(data.model_dump())
+    return {"success": True, "paper_id": paper_id, "message": "Paper approved and added to literature review table!"}
+
+
+@app.get("/api/papers/{paper_id}")
+def read_paper(paper_id: int):
+    p = get_paper(paper_id)
+    if not p:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    return p
+
+
+@app.put("/api/papers/{paper_id}")
+def edit_paper(paper_id: int, data: PaperUpdateRequest):
+    updates = {k: v for k, v in data.model_dump().items() if v is not None}
+    success = update_paper(paper_id, updates)
+    if not success:
+        raise HTTPException(status_code=404, detail="Paper not found or no updates provided")
+    return {"success": True}
+
+
+@app.delete("/api/papers/{paper_id}")
+def remove_paper(paper_id: int):
+    success = delete_paper(paper_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    return {"success": True}
+
+
+@app.get("/api/export/{fmt}")
+def export_papers(fmt: str):
+    if fmt == "csv":
+        csv_path = export_to_csv()
+        return FileResponse(csv_path, media_type="text/csv", filename="literature_review.csv")
+    elif fmt == "xlsx":
+        xlsx_path = export_to_excel()
+        return FileResponse(
+            xlsx_path,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            filename="literature_review.xlsx",
+        )
+    elif fmt == "markdown":
+        md_text = export_to_markdown()
+        return PlainTextResponse(md_text, media_type="text/markdown")
+    else:
+        raise HTTPException(status_code=400, detail="Invalid format. Choose csv, xlsx, or markdown.")
+
+
+@app.get("/api/settings")
+def get_settings():
+    cfg = load_config()
+    gkey = cfg.get("gemini_api_key", "")
+    gemini_masked = (gkey[:6] + "..." + gkey[-4:]) if len(gkey) > 10 else ("Configured" if gkey else "None")
+    okey = cfg.get("openalex_api_key", "")
+    oa_masked = (okey[:6] + "..." + okey[-4:]) if len(okey) > 10 else ("Configured" if okey else "None")
+    return {
+        "gemini_api_key_status": gemini_masked,
+        "elsevier_api_key_status": "Configured" if cfg.get("elsevier_api_key") else "None",
+        "openalex_api_key_status": oa_masked,
+        "has_gemini_key": bool(gkey),
+        "export_csv_path": cfg.get("export_csv_path"),
+        "export_xlsx_path": cfg.get("export_xlsx_path"),
+    }
+
+
+@app.post("/api/settings")
+def update_settings(data: SettingsRequest):
+    updates = {}
+    if data.gemini_api_key is not None:
+        updates["gemini_api_key"] = data.gemini_api_key.strip()
+    if data.elsevier_api_key is not None:
+        updates["elsevier_api_key"] = data.elsevier_api_key.strip()
+    if data.openalex_api_key is not None:
+        updates["openalex_api_key"] = data.openalex_api_key.strip()
+    save_config(updates)
+    return {"success": True, "message": "Settings updated successfully"}
+
+
+# Serve frontend static files
+app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

@@ -1,0 +1,1450 @@
+let currentInputMode = 'image';
+let selectedFile = null;
+let currentEvaluatedData = null;
+let papersCache = [];
+
+// Discover state
+let discoverState = {
+  query: '',
+  page: 1,
+  perPage: 20,
+  totalRemote: 0,
+  results: [],
+};
+
+// Venue explorer state
+let venueState = {
+  offset: 0,
+  limit: 40,
+  total: 0,
+  loadedOnce: false,
+};
+
+document.addEventListener('DOMContentLoaded', () => {
+  setupDropZone();
+  loadRankingsOverview();
+  loadHomeTopVenues();
+  loadPapers();
+  loadSettings();
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeModal();
+  });
+});
+
+function switchTab(tabId) {
+  const tabs = ['discover', 'venues', 'evaluator', 'table', 'settings'];
+  tabs.forEach((t) => {
+    document.getElementById(`tab-${t}`).classList.add('hidden');
+    const btn = document.getElementById(`tab-${t}-btn`);
+    if (!btn) return;
+    if (t === 'settings') {
+      btn.classList.remove('active');
+    } else {
+      btn.className = 'nav-tab';
+    }
+  });
+
+  document.getElementById(`tab-${tabId}`).classList.remove('hidden');
+  const activeBtn = document.getElementById(`tab-${tabId}-btn`);
+  if (activeBtn) {
+    if (tabId === 'settings') {
+      activeBtn.classList.add('active');
+    } else {
+      activeBtn.className = 'nav-tab-active';
+    }
+  }
+
+  if (tabId === 'table') {
+    loadPapers();
+  } else if (tabId === 'venues' && !venueState.loadedOnce) {
+    loadVenues(0);
+  }
+  lucide.createIcons();
+}
+
+async function loadRankingsOverview() {
+  try {
+    const resp = await fetch('/api/rankings/overview');
+    const data = await resp.json();
+    const pill = document.getElementById('rankings-meta-pill');
+    if (data.available && data.meta) {
+      const m = data.meta;
+      const q = data.active_quartiles || {};
+      pill.innerHTML = `<span class="dot"></span><span>SCImago ${escapeHtml(m.latest_sjr_year)} · ${Number(m.total_ranked_latest || 0).toLocaleString()} active</span>`;
+      const kActive = document.getElementById('kpi-active-venues');
+      const kQ1 = document.getElementById('kpi-q1-venues');
+      const kCore = document.getElementById('kpi-core-confs');
+      if (kActive) kActive.textContent = Number(m.total_ranked_latest || 0).toLocaleString();
+      if (kQ1) kQ1.textContent = Number(q.Q1 || 0).toLocaleString();
+      if (kCore) kCore.textContent = Number(m.total_core_conferences || 0).toLocaleString();
+    } else {
+      pill.innerHTML = `<span class="dot"></span><span>Rankings DB not built</span>`;
+    }
+  } catch (err) {
+    console.error('Rankings overview load error:', err);
+  }
+}
+
+async function loadHomeTopVenues() {
+  const tbody = document.getElementById('home-top-venues-body');
+  if (!tbody) return;
+  try {
+    const resp = await fetch('/api/venues/search?active_only=true&sort_by=rank&limit=7&offset=0');
+    const data = await resp.json();
+    const venues = data.venues || [];
+    if (!venues.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="py-8 px-4 text-center text-[#5c5c5c] text-xs">No local venue records found.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = venues.map((v) => {
+      const q = v.best_quartile || 'Unranked';
+      const qCls = getQuartileBadgeClass(q, null, false);
+      return `
+        <tr class="hover:bg-[#fafafb] transition cursor-pointer" onclick="inspectVenueModal('${escapeAttr(v.title)}', '${escapeAttr(v.issn)}', '${escapeAttr(v.source_id)}')">
+          <td class="py-3 px-4 font-medium text-[#5c5c5c] whitespace-nowrap">#${v.rank ? v.rank.toLocaleString() : '—'}</td>
+          <td class="py-3 px-4">
+            <div class="font-medium text-[#141314] leading-snug">${escapeHtml(v.title)}</div>
+            <div class="text-[11.5px] text-[#5c5c5c] mt-0.5">${escapeHtml(v.publisher || 'Unknown publisher')}${v.open_access ? ' · Open Access' : ''}</div>
+          </td>
+          <td class="py-3 px-4 whitespace-nowrap"><span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium ${qCls}">${escapeHtml(q)}</span></td>
+          <td class="py-3 px-4 text-right font-medium text-[#141314]">${v.sjr ?? '—'}</td>
+          <td class="py-3 px-4 text-right text-[#454545]">${v.h_index !== null && v.h_index !== undefined ? v.h_index.toLocaleString() : '—'}</td>
+        </tr>
+      `;
+    }).join('');
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="5" class="py-8 px-4 text-center text-[#991b1b] text-xs">Could not load top venues.</td></tr>`;
+  }
+}
+
+// =========================================================================
+// TAB 1: FIND & RANK PAPERS
+// =========================================================================
+
+function runQuickQuery(query) {
+  document.getElementById('discover-query-input').value = query;
+  discoverState.page = 1;
+  executePaperSearch();
+}
+
+function handleSearchSubmit(e) {
+  e.preventDefault();
+  discoverState.page = 1;
+  executePaperSearch();
+}
+
+function applyDiscoverFilters() {
+  const q = document.getElementById('discover-query-input').value.trim();
+  if (!q) return;
+  discoverState.page = 1;
+  executePaperSearch();
+}
+
+function changeDiscoverPage(delta) {
+  const nextPage = discoverState.page + delta;
+  if (nextPage < 1) return;
+  discoverState.page = nextPage;
+  executePaperSearch();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function executePaperSearch() {
+  const query = document.getElementById('discover-query-input').value.trim();
+  if (!query) {
+    alert('Enter a topic, title, author, or DOI to search.');
+    return;
+  }
+  discoverState.query = query;
+
+  const quartile = document.getElementById('filter-quartile').value;
+  const sortBy = document.getElementById('filter-sort').value;
+  const yearFrom = document.getElementById('filter-year-from').value.trim();
+  const yearTo = document.getElementById('filter-year-to').value.trim();
+  const provider = document.getElementById('filter-provider').value;
+  const scopusOnly = document.getElementById('filter-scopus-only').checked;
+  const oaOnly = document.getElementById('filter-oa-only').checked;
+  const noPreprints = document.getElementById('filter-no-preprints').checked;
+  const coreOnly = document.getElementById('filter-core-only').checked;
+
+  const params = new URLSearchParams({
+    q: query,
+    provider,
+    quartile,
+    sort_by: sortBy,
+    scopus_only: scopusOnly,
+    open_access_only: oaOnly,
+    exclude_preprints: noPreprints,
+    core_only: coreOnly,
+    page: discoverState.page,
+    per_page: discoverState.perPage,
+  });
+  if (yearFrom) params.set('year_from', yearFrom);
+  if (yearTo) params.set('year_to', yearTo);
+
+  document.getElementById('discover-empty-state').classList.add('hidden');
+  document.getElementById('discover-summary-bar').classList.add('hidden');
+  document.getElementById('discover-results-list').innerHTML = '';
+  document.getElementById('discover-pagination').classList.add('hidden');
+  document.getElementById('discover-loading').classList.remove('hidden');
+
+  const btn = document.getElementById('discover-search-btn');
+  btn.disabled = true;
+
+  try {
+    const resp = await fetch(`/api/papers/search?${params.toString()}`);
+    const data = await resp.json();
+    if (!resp.ok || !data.success) {
+      throw new Error(data.detail || data.error || 'Search failed');
+    }
+    discoverState.results = data.results || [];
+    discoverState.totalRemote = data.total_remote || 0;
+    renderDiscoverResults(data);
+  } catch (err) {
+    document.getElementById('discover-results-list').innerHTML = `
+      <div class="glass-panel p-6 rounded-2xl border border-rose-500/40 text-rose-300 text-sm">
+        Error searching papers: ${escapeHtml(err.message)}
+      </div>
+    `;
+  } finally {
+    document.getElementById('discover-loading').classList.add('hidden');
+    btn.disabled = false;
+  }
+}
+
+function getQuartileBadgeClass(quartile, coreRank, isPreprint) {
+  if (quartile === 'Q1') return 'q-badge-q1';
+  if (quartile === 'Q2') return 'q-badge-q2';
+  if (quartile === 'Q3') return 'q-badge-q3';
+  if (quartile === 'Q4') return 'q-badge-q4';
+  if (coreRank && ['A*', 'A', 'B', 'C'].includes(coreRank)) return 'q-badge-core';
+  if (isPreprint) return 'q-badge-unranked';
+  return 'q-badge-unranked';
+}
+
+function getScoreColorClasses(score, badgeType) {
+  if (badgeType === 'danger') return { text: 'text-[#991b1b]', border: 'border-[#f3c8c8]', bg: 'bg-[#fef2f2]' };
+  if (score === null || score === undefined || badgeType === 'neutral') {
+    return { text: 'text-[#5c5c5c]', border: 'border-[#e8e8ea]', bg: 'bg-[#f4f3f4]' };
+  }
+  if (score >= 80) return { text: 'text-[#1e40af]', border: 'border-[#2563eb]/20', bg: 'bg-[#2563eb]/[0.06]' };
+  if (score >= 55) return { text: 'text-[#141314]', border: 'border-[#e8e8ea]', bg: 'bg-[#f4f3f4]' };
+  if (score >= 30) return { text: 'text-[#854d0e]', border: 'border-[#ead7a3]', bg: 'bg-[#fef9ec]' };
+  return { text: 'text-[#454545]', border: 'border-[#e8e8ea]', bg: 'bg-[#f4f3f4]' };
+}
+
+function renderDiscoverResults(data) {
+  const results = data.results || [];
+  const summary = data.summary || {};
+  const summaryBar = document.getElementById('discover-summary-bar');
+  const listEl = document.getElementById('discover-results-list');
+  const pagEl = document.getElementById('discover-pagination');
+
+  summaryBar.classList.remove('hidden');
+  document.getElementById('discover-result-count').textContent =
+    `${results.length} enriched result${results.length === 1 ? '' : 's'} of ${Number(data.total_remote || 0).toLocaleString()}`;
+  document.getElementById('discover-provider-pill').textContent =
+    `${(data.provider || 'openalex').toUpperCase()}` + (data.fallback_from ? ' fallback' : '');
+
+  const pillsHtml = [
+    summary.q1 ? `<span class="status-pill"><span class="dot"></span>Q1: ${summary.q1}</span>` : '',
+    summary.q2 ? `<span class="neutral-pill">Q2: ${summary.q2}</span>` : '',
+    summary.q3 ? `<span class="px-2.5 h-6 inline-flex items-center rounded-full text-[11.5px] font-medium bg-[#fef9ec] text-[#854d0e] border border-[#ead7a3]">Q3: ${summary.q3}</span>` : '',
+    summary.q4 ? `<span class="neutral-pill">Q4: ${summary.q4}</span>` : '',
+    summary.core_ranked ? `<span class="status-pill"><span class="dot"></span>CORE: ${summary.core_ranked}</span>` : '',
+    `<span class="neutral-pill">Scopus Active: ${summary.scopus_active || 0}</span>`,
+    `<span class="neutral-pill">Open Access: ${summary.open_access || 0}</span>`,
+  ].filter(Boolean).join('');
+  document.getElementById('discover-summary-pills').innerHTML = pillsHtml;
+
+  if (results.length === 0) {
+    listEl.innerHTML = `
+      <div class="glass-panel p-12 text-center space-y-2 text-[#5c5c5c]">
+        <i data-lucide="search-x" class="w-8 h-8 mx-auto text-[#8e8e96]"></i>
+        <p class="text-sm font-medium text-[#141314]">No papers matched your current filters</p>
+        <p class="text-xs">Try broadening the quartile filter, toggling off Scopus Active, or widening the year range.</p>
+      </div>
+    `;
+    pagEl.classList.add('hidden');
+    lucide.createIcons();
+    return;
+  }
+
+  listEl.innerHTML = results.map((item, idx) => renderPaperCard(item, idx)).join('');
+
+  pagEl.classList.remove('hidden');
+  document.getElementById('prev-page-btn').disabled = discoverState.page <= 1;
+  document.getElementById('next-page-btn').disabled = results.length === 0 || discoverState.page * discoverState.perPage >= (data.total_remote || 0);
+  document.getElementById('discover-page-info').textContent = `Page ${discoverState.page}`;
+  lucide.createIcons();
+}
+
+function renderPaperCard(item, idx) {
+  const p = item.paper || {};
+  const q = item.quality || {};
+  const scopus = q.scopus || {};
+  const wos = q.web_of_science || {};
+  const scimago = q.scimago || {};
+  const impact = q.paper_impact || {};
+  const core = q.core_conference || null;
+
+  const quartile = scimago.best_quartile || 'Unranked';
+  const coreRank = core && ['A*', 'A', 'B', 'C'].includes(core.rank) ? core.rank : null;
+  const qBadgeClass = getQuartileBadgeClass(quartile, coreRank, q.is_preprint);
+  const scoreValue = q.quality_score;
+  const isUnscored = scoreValue === null || scoreValue === undefined;
+  const scoreColors = getScoreColorClasses(scoreValue, q.credibility_badge);
+
+  let primaryBadgeLabel = quartile !== 'Unranked' ? quartile : (coreRank ? `CORE ${coreRank}` : (q.is_preprint ? 'Preprint' : 'Unranked'));
+  if (quartile !== 'Unranked' && coreRank) {
+    primaryBadgeLabel = `${quartile} · CORE ${coreRank}`;
+  }
+
+  let alertHtml = '';
+  if (p.is_retracted) {
+    alertHtml = `<div class="px-6 py-2.5 alert-danger text-xs font-medium flex items-center gap-2"><i data-lucide="alert-octagon" class="w-4 h-4 shrink-0"></i><span>Retracted article flagged in OpenAlex — do not cite as active evidence.</span></div>`;
+  } else if (q.is_suspected_hijacked) {
+    alertHtml = `<div class="px-6 py-2.5 alert-danger text-xs font-medium flex items-center gap-2"><i data-lucide="shield-alert" class="w-4 h-4 shrink-0"></i><span>Warning: suspected hijacked or predatory venue flagged by OpenAlex.</span></div>`;
+  } else if (scopus.discontinued) {
+    alertHtml = `<div class="px-6 py-2.5 alert-warn text-xs font-medium flex items-center gap-2"><i data-lucide="alert-triangle" class="w-4 h-4 shrink-0"></i><span>Discontinued in Scopus — last SCImago edition ${escapeHtml(String(scopus.latest_year || 'Unknown'))}.</span></div>`;
+  }
+
+  const scopusRankText = scopus.rank
+    ? `#${scopus.rank.toLocaleString()} / ${Number(scopus.total_ranked || 32193).toLocaleString()}`
+    : (scopus.is_indexed ? 'Indexed' : 'Not ranked');
+
+  const topCategories = (scimago.categories || []).slice(0, 2).map((c) => `${c.name}${c.quartile ? ` (${c.quartile})` : ''}`).join(' · ');
+  const listedLabels = (wos.listed_in || []).slice(0, 4).map((b) =>
+    `<span class="neutral-pill !h-[22px] !text-[11px]">${escapeHtml(b.label)}</span>`
+  ).join('');
+
+  const citesText = Number(p.cited_by_count || 0).toLocaleString();
+  const velocityText = impact.citations_per_year !== undefined ? `${impact.citations_per_year}/yr` : '';
+  const fwciText = p.fwci !== null && p.fwci !== undefined ? `${p.fwci}×` : '—';
+  const pctBadge = p.is_in_top_1_percent
+    ? '<span class="text-[#1e40af] font-medium">Top 1%</span>'
+    : p.is_in_top_10_percent
+      ? '<span class="text-[#1e40af] font-medium">Top 10%</span>'
+      : p.citation_percentile
+        ? `<span>${p.citation_percentile}th pct</span>`
+        : '';
+
+  const oaLabel = wos.is_diamond_oa ? 'Diamond OA' : p.is_oa ? `${(p.oa_status || 'Open').toUpperCase()} OA` : 'Subscription';
+
+  return `
+    <article class="paper-card overflow-hidden">
+      ${alertHtml}
+      <div class="p-6 space-y-5">
+        <!-- Top Row: Title & Meta vs Tabular Score -->
+        <div class="flex flex-col md:flex-row md:items-start justify-between gap-5">
+          <div class="space-y-2 flex-1 min-w-0">
+            <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-[#5c5c5c]">
+              <span class="capitalize">${escapeHtml((p.work_type || 'article').replace('-', ' '))}</span>
+              ${p.year ? `<span class="text-[#d4d4dc]">·</span><span class="tabular-nums">${escapeHtml(p.year)}</span>` : ''}
+              ${p.topic ? `<span class="text-[#d4d4dc]">·</span><span class="truncate max-w-[260px]">${escapeHtml(p.topic)}</span>` : ''}
+              ${p.doi ? `<span class="text-[#d4d4dc]">·</span><a href="https://doi.org/${encodeURIComponent(p.doi)}" target="_blank" rel="noopener noreferrer" class="hover:text-[#141314] underline decoration-[#d4d4dc] underline-offset-2 truncate max-w-[220px]">${escapeHtml(p.doi)}</a>` : ''}
+            </div>
+
+            <h3 onclick="openPaperQualityModal(${idx})" class="font-display text-[20px] font-medium text-[#141314] hover:text-[#1e40af] transition cursor-pointer leading-snug tracking-[-0.02em]">
+              ${escapeHtml(p.title || 'Untitled Paper')}
+            </h3>
+
+            <p class="text-[13.5px] text-[#454545] leading-relaxed">${escapeHtml(p.author || 'Unknown authors')}</p>
+
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] pt-0.5">
+              <button type="button" onclick="inspectVenueModal('${escapeAttr(q.journal_name || p.journal)}', '${escapeAttr(p.issn || '')}', '${escapeAttr(scopus.source_id || '')}')" class="font-medium text-[#141314] underline decoration-[#d0d0d8] underline-offset-4 hover:decoration-[#141314] text-left">
+                ${escapeHtml(q.journal_name || p.journal || 'Unknown venue')}
+              </button>
+              ${q.publisher && q.publisher !== 'Unknown Publisher' ? `<span class="text-[#5c5c5c]">· ${escapeHtml(q.publisher)}</span>` : ''}
+            </div>
+          </div>
+
+          <!-- Clean Score & Status Block -->
+          <div class="flex sm:flex-row md:flex-col items-start md:items-end gap-2.5 shrink-0">
+            <div class="px-4 py-2.5 rounded-2xl border ${scoreColors.border} ${scoreColors.bg} flex items-baseline gap-2.5 tabular-nums">
+              <span class="font-display text-[28px] font-medium leading-none ${scoreColors.text}">${isUnscored ? '—' : scoreValue}</span>
+              <span class="text-[12px] text-[#5c5c5c]">${isUnscored ? 'Unscored' : '/ 100'}</span>
+            </div>
+            <div class="flex flex-wrap items-center md:justify-end gap-1.5">
+              <span class="inline-flex items-center px-2.5 h-6 rounded-full text-[11.5px] font-medium ${qBadgeClass}">${escapeHtml(primaryBadgeLabel)}</span>
+              ${scopus.is_indexed
+                ? `<span class="neutral-pill">Scopus ${escapeHtml(String(scopus.latest_year || 'Active'))}</span>`
+                : `<span class="neutral-pill">${scopus.discontinued ? 'Scopus ended' : 'Non-Scopus'}</span>`
+              }
+            </div>
+          </div>
+        </div>
+
+        <!-- Clean 4-Column Hairline Metric Strip -->
+        <div class="paper-meta-strip">
+          <div class="paper-meta-col">
+            <div class="paper-meta-heading"><span>SCImago</span><span>${escapeHtml(quartile)}</span></div>
+            <div class="paper-meta-primary">SJR ${scimago.sjr !== null && scimago.sjr !== undefined ? scimago.sjr : '—'}</div>
+            <div class="paper-meta-sub">H-index ${scimago.h_index !== null && scimago.h_index !== undefined ? scimago.h_index.toLocaleString() : '—'}${topCategories ? ` · ${escapeHtml(topCategories)}` : ''}</div>
+          </div>
+
+          <div class="paper-meta-col">
+            <div class="paper-meta-heading">
+              <span>Scopus rank</span>
+              ${scopus.source_id ? `<a href="${escapeAttr(scopus.verification_link)}" target="_blank" class="underline hover:text-[#141314]">#${escapeHtml(scopus.source_id)}</a>` : ''}
+            </div>
+            <div class="paper-meta-primary">${escapeHtml(scopusRankText)}</div>
+            <div class="paper-meta-sub">${scopus.citescore_official ? `CiteScore ${scopus.citescore_official}` : `2-yr cit/doc ${scopus.citations_doc_2years ?? '—'}`} · ${escapeHtml(scopus.coverage || (scopus.is_indexed ? 'Active' : '—'))}</div>
+          </div>
+
+          <div class="paper-meta-col">
+            <div class="paper-meta-heading"><span>Registries</span>${coreRank ? `<span class="text-[#1e40af] font-medium">CORE ${escapeHtml(coreRank)}</span>` : ''}</div>
+            <div class="flex flex-wrap gap-1 pt-0.5">
+              ${listedLabels || `<span class="paper-meta-sub !mt-0">${wos.is_indexed ? 'CWTS Core' : 'No selective list flags'}</span>`}
+            </div>
+          </div>
+
+          <div class="paper-meta-col">
+            <div class="paper-meta-heading"><span>Paper impact</span>${pctBadge}</div>
+            <div class="paper-meta-primary">${citesText} citations${velocityText ? ` <span class="text-[12px] font-normal text-[#5c5c5c]">(${velocityText})</span>` : ''}</div>
+            <div class="paper-meta-sub">FWCI ${fwciText} · ${escapeHtml(oaLabel)}</div>
+          </div>
+        </div>
+
+        ${p.abstract ? `
+          <div class="text-[13px] text-[#5c5c5c] bg-[#f8f8fa] rounded-xl px-4 py-3">
+            <p id="abs-${idx}" class="line-clamp-2 leading-relaxed">${escapeHtml(p.abstract)}</p>
+            <button type="button" onclick="toggleAbstract(${idx}, this)" class="text-[12px] text-[#141314] hover:underline mt-1.5 font-medium">Read full abstract</button>
+          </div>
+        ` : ''}
+
+        <!-- Action Footer -->
+        <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" onclick="openPaperQualityModal(${idx})" class="btn-pill-secondary h-8 px-3.5 text-[12px] inline-flex items-center gap-1.5">
+              <span>Quality breakdown</span>
+            </button>
+            ${p.pdf_url ? `<a href="${escapeAttr(p.pdf_url)}" target="_blank" rel="noopener noreferrer" class="btn-pill-secondary h-8 px-3.5 text-[12px] inline-flex items-center gap-1.5"><span>PDF</span><i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i></a>` : ''}
+            ${(p.landing_url || p.doi) ? `<a href="${escapeAttr(p.landing_url || ('https://doi.org/' + p.doi))}" target="_blank" rel="noopener noreferrer" class="btn-pill-secondary h-8 px-3.5 text-[12px] inline-flex items-center gap-1.5"><span>Publisher</span><i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i></a>` : ''}
+          </div>
+          <button type="button" onclick="sendSearchPaperToReview(${idx})" class="btn-pill-primary h-8 px-4 text-[12px] inline-flex items-center gap-1.5">
+            <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+            <span>Add to review</span>
+          </button>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function toggleAbstract(idx, btn) {
+  const el = document.getElementById(`abs-${idx}`);
+  if (!el) return;
+  if (el.classList.contains('line-clamp-2')) {
+    el.classList.remove('line-clamp-2');
+    btn.textContent = 'Show less';
+  } else {
+    el.classList.add('line-clamp-2');
+    btn.textContent = 'Read full abstract';
+  }
+}
+
+function renderQuartileHistoryBars(historyObj) {
+  const years = Object.keys(historyObj || {}).sort();
+  if (!years.length) {
+    return '<p class="text-[#5c5c5c] text-[13px] py-2">No multi-year SCImago history recorded for this venue.</p>';
+  }
+  const maxSjr = Math.max(...years.map((y) => Number(historyObj[y]?.sjr || 0)), 0.1);
+  const latestYr = years[years.length - 1];
+  return `
+    <div class="framed-panel p-4">
+      <div class="flex items-end gap-2.5 overflow-x-auto pb-1">
+        ${years.map((yr) => {
+          const entry = historyObj[yr] || {};
+          const q = entry.q || '—';
+          const sjr = entry.sjr !== null && entry.sjr !== undefined ? entry.sjr : null;
+          const heightPx = sjr ? Math.max(12, Math.round((sjr / maxSjr) * 64)) : 10;
+          const barBg = yr === latestYr ? '#141314' : (q === 'Q1' ? '#2563eb' : '#d4d4d8');
+          const qStyle = q === 'Q1' ? 'color:#1e40af;font-weight:500;' : 'color:#5c5c5c;';
+          return `
+            <div class="flex flex-col items-center flex-1 min-w-[44px] gap-1" title="${yr}: ${q}, SJR ${sjr ?? 'N/A'}, Rank #${entry.rank ?? 'N/A'}">
+              <span class="text-[11px] tabular-nums" style="${qStyle}">${escapeHtml(q)}</span>
+              <div class="w-full h-[68px] flex items-end justify-center">
+                <div style="width:14px;height:${heightPx}px;background:${barBg};border-radius:4px 4px 2px 2px;"></div>
+              </div>
+              <span class="text-[11px] font-medium text-[#141314] tabular-nums">${sjr !== null ? sjr : '—'}</span>
+              <span class="text-[11px] text-[#5c5c5c] tabular-nums">${yr}</span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function renderPaperCitationTrajectory(countsByYear) {
+  if (!countsByYear || !countsByYear.length) return '';
+  const sorted = [...countsByYear].sort((a, b) => a.year - b.year).slice(-8);
+  const maxC = Math.max(...sorted.map((c) => c.cited_by_count || 0), 1);
+  const latestYr = sorted[sorted.length - 1]?.year;
+  return `
+    <div class="space-y-2.5">
+      <h4 class="font-display text-[14px] font-medium text-[#141314]">Citation trajectory</h4>
+      <div class="framed-panel p-4">
+        <div class="flex items-end gap-2.5 overflow-x-auto pb-1">
+          ${sorted.map((c) => {
+            const h = Math.max(8, Math.round(((c.cited_by_count || 0) / maxC) * 56));
+            const isNow = c.year === latestYr;
+            return `
+              <div class="flex flex-col items-center flex-1 min-w-[48px] gap-1">
+                <span class="text-[11px] font-medium text-[#141314] tabular-nums">${(c.cited_by_count || 0).toLocaleString()}</span>
+                <div class="w-full h-[60px] flex items-end justify-center">
+                  <div style="width:14px;height:${h}px;background:${isNow ? '#141314' : '#d4d4d8'};border-radius:4px 4px 2px 2px;"></div>
+                </div>
+                <span class="text-[11px] text-[#5c5c5c] tabular-nums">${c.year}</span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function openPaperQualityModal(idx) {
+  const item = discoverState.results[idx];
+  if (!item) return;
+  const p = item.paper || {};
+  const q = item.quality || {};
+  const scopus = q.scopus || {};
+  const wos = q.web_of_science || {};
+  const scimago = q.scimago || {};
+  const impact = q.paper_impact || {};
+
+  document.getElementById('modal-title').textContent = p.title || 'Paper Quality Details';
+
+  const isUnscored = q.quality_score === null || q.quality_score === undefined;
+  const venuePts = q.venue_points_60 ?? 0;
+  const impactPts = impact.paper_points_40 ?? 0;
+  const venuePct = Math.round((venuePts / 60) * 100);
+  const impactPct = Math.round((impactPts / 40) * 100);
+  const scorePillHtml = isUnscored
+    ? '<span class="neutral-pill">Unscored</span>'
+    : q.credibility_badge === 'danger'
+      ? `<span class="inline-flex items-center h-6 px-2.5 rounded-full text-[11.5px] font-medium bg-[#fef2f2] border border-[#f3c8c8] text-[#991b1b]">${q.quality_score} / 100</span>`
+      : `<span class="status-pill"><span class="dot"></span>${q.quality_score} / 100</span>`;
+
+  const catHtml = (scimago.categories || []).length
+    ? scimago.categories.map((c) => {
+        const cls = getQuartileBadgeClass(c.quartile, null, false);
+        return `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] ${cls}">${escapeHtml(c.name)}${c.quartile ? ` <strong class="font-medium">${escapeHtml(c.quartile)}</strong>` : ''}</span>`;
+      }).join('')
+    : '<span class="text-[12.5px] text-[#5c5c5c]">No subject category quartiles available.</span>';
+
+  const listHtml = (wos.listed_in || []).length
+    ? wos.listed_in.map((b) => `<span class="neutral-pill !h-[26px] !text-[12px]">${escapeHtml(b.label)}</span>`).join('')
+    : '<span class="text-[12.5px] text-[#5c5c5c]">No selective registries listed.</span>';
+
+  document.getElementById('modal-content').innerHTML = `
+    <div class="space-y-6 text-[13px]">
+      <!-- Inset Metadata Grid -->
+      <div class="bg-[#f4f3f4] rounded-2xl p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5">
+        <div><span class="text-[#5c5c5c]">Authors</span><div class="text-[#141314] font-medium mt-0.5">${escapeHtml(p.author || 'Unknown')}</div></div>
+        <div><span class="text-[#5c5c5c]">Venue</span><div class="text-[#141314] font-medium mt-0.5">${escapeHtml(q.journal_name || p.journal || 'Unknown')}</div></div>
+        <div><span class="text-[#5c5c5c]">Year &amp; type</span><div class="text-[#141314] mt-0.5 tabular-nums">${escapeHtml(p.year || '—')} · <span class="capitalize">${escapeHtml((p.work_type || 'article').replace('-', ' '))}</span></div></div>
+        <div><span class="text-[#5c5c5c]">ISSN &amp; publisher</span><div class="text-[#141314] mt-0.5 tabular-nums">${escapeHtml(q.issn || 'N/A')} · ${escapeHtml(q.publisher || 'N/A')}</div></div>
+        <div><span class="text-[#5c5c5c]">DOI</span><div class="mt-0.5 tabular-nums">${p.doi ? `<a href="https://doi.org/${encodeURIComponent(p.doi)}" target="_blank" rel="noopener noreferrer" class="text-[#1e40af] hover:underline">${escapeHtml(p.doi)}</a>` : '<span class="text-[#5c5c5c]">N/A</span>'}</div></div>
+        <div><span class="text-[#5c5c5c]">Topic</span><div class="text-[#141314] mt-0.5">${escapeHtml([p.domain, p.field, p.topic].filter(Boolean).join(' · ') || 'General')}</div></div>
+      </div>
+
+      <!-- Composite Quality Score (exact Feature 1 design) -->
+      <div class="framed-panel">
+        <div class="framed-head">
+          <span>${escapeHtml(q.credibility_score || 'Composite quality score')}</span>
+          ${scorePillHtml}
+        </div>
+        <div class="p-5 space-y-3.5 tabular-nums">
+          <div class="space-y-1.5">
+            <div class="flex justify-between text-[12.5px] text-[#454545]">
+              <span>Venue Prestige</span>
+              <span class="font-medium text-[#141314]">${venuePts} / 60</span>
+            </div>
+            <div class="h-2 bg-[#f4f3f4] rounded-full overflow-hidden">
+              <div style="width:${venuePct}%;height:100%;background:#141314;border-radius:9999px;"></div>
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="flex justify-between text-[12.5px] text-[#454545]">
+              <span>Paper Impact (FWCI &amp; percentiles)</span>
+              <span class="font-medium text-[#141314]">${impactPts} / 40</span>
+            </div>
+            <div class="h-2 bg-[#f4f3f4] rounded-full overflow-hidden">
+              <div style="width:${impactPct}%;height:100%;background:#71717a;border-radius:9999px;"></div>
+            </div>
+          </div>
+
+          ${q.recommendation ? `<p class="text-[12.5px] text-[#5c5c5c] pt-1 leading-relaxed">${escapeHtml(q.recommendation)}</p>` : ''}
+        </div>
+      </div>
+
+      <!-- 3-Index Framed Cards -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+        <div class="framed-panel p-4 space-y-2.5 flex flex-col">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-display font-medium text-[14px] text-[#141314]">Scopus Index</span>
+            ${scopus.is_indexed ? '<span class="status-pill !h-[20px] !text-[10.5px]"><span class="dot"></span>Active</span>' : '<span class="neutral-pill !h-[20px] !text-[10.5px]">Unlisted</span>'}
+          </div>
+          <div class="space-y-1.5 text-[12.5px] text-[#454545] tabular-nums flex-1">
+            <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Rank</span><span class="font-medium text-[#141314]">${scopus.rank ? `#${scopus.rank.toLocaleString()} (${scopus.percentile}th pct)` : 'N/A'}</span></div>
+            <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">2-yr cit/doc</span><span class="text-[#141314]">${scopus.citations_doc_2years ?? 'N/A'}</span></div>
+            ${scopus.citescore_official ? `<div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">CiteScore</span><span class="font-medium text-[#141314]">${scopus.citescore_official}</span></div>` : `<div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">3-yr density</span><span class="text-[#141314]">${scopus.three_year_citation_density ?? 'N/A'}</span></div>`}
+          </div>
+          <a href="${escapeAttr(scopus.verification_link || 'https://www.scopus.com/sources.uri')}" target="_blank" rel="noopener noreferrer" class="text-[12px] font-medium text-[#141314] hover:underline underline-offset-4">Verify on Scopus →</a>
+        </div>
+
+        <div class="framed-panel p-4 space-y-2.5 flex flex-col">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-display font-medium text-[14px] text-[#141314]">SCImago (SJR)</span>
+            <span class="inline-flex items-center h-5 px-2 rounded-full text-[10.5px] font-medium ${getQuartileBadgeClass(scimago.best_quartile || 'Unranked', null, false)}">${escapeHtml(scimago.best_quartile || 'Unranked')}</span>
+          </div>
+          <div class="space-y-1.5 text-[12.5px] text-[#454545] tabular-nums flex-1">
+            <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">SJR score</span><span class="font-medium text-[#141314]">${scimago.sjr ?? 'N/A'}</span></div>
+            <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">H-index</span><span class="text-[#141314]">${scimago.h_index ?? 'N/A'}</span></div>
+            <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Policy cites</span><span class="text-[#141314]">${scimago.overton_policy_citations ?? 0}</span></div>
+          </div>
+          <a href="${escapeAttr(scimago.verification_link || 'https://www.scimagojr.com/')}" target="_blank" rel="noopener noreferrer" class="text-[12px] font-medium text-[#141314] hover:underline underline-offset-4">Verify on SCImagoJR →</a>
+        </div>
+
+        <div class="framed-panel p-4 space-y-2.5 flex flex-col">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-display font-medium text-[14px] text-[#141314]">Paper Impact</span>
+            <span class="neutral-pill !h-[20px] !text-[10.5px]">${p.is_oa ? 'Open Access' : 'Closed'}</span>
+          </div>
+          <div class="space-y-1.5 text-[12.5px] text-[#454545] tabular-nums flex-1">
+            <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Citations</span><span class="font-medium text-[#141314]">${Number(p.cited_by_count || 0).toLocaleString()}</span></div>
+            <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Velocity</span><span class="text-[#141314]">${Number(impact.citations_per_year ?? 0).toLocaleString()}/yr</span></div>
+            <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">FWCI / pct</span><span class="text-[#141314]">${p.fwci ?? 'N/A'} · ${p.citation_percentile ? p.citation_percentile + '%' : 'N/A'}</span></div>
+          </div>
+          <a href="${escapeAttr(wos.verification_link || 'https://mjl.clarivate.com/')}" target="_blank" rel="noopener noreferrer" class="text-[12px] font-medium text-[#141314] hover:underline underline-offset-4">Check Clarivate MJL →</a>
+        </div>
+      </div>
+
+      <!-- Subject Categories -->
+      <div class="space-y-2.5">
+        <h4 class="font-display text-[14px] font-medium text-[#141314]">Subject categories &amp; quartiles</h4>
+        <div class="flex flex-wrap gap-2">${catHtml}</div>
+      </div>
+
+      <!-- Registries -->
+      <div class="space-y-2.5">
+        <h4 class="font-display text-[14px] font-medium text-[#141314]">International registries</h4>
+        <div class="flex flex-wrap gap-2">${listHtml}</div>
+      </div>
+
+      <!-- Historical Quartiles & SJR -->
+      <div class="space-y-2.5">
+        <h4 class="font-display text-[14px] font-medium text-[#141314]">Venue SJR &amp; quartile history</h4>
+        ${renderQuartileHistoryBars(scimago.history)}
+      </div>
+
+      ${renderPaperCitationTrajectory(p.counts_by_year)}
+
+      ${p.abstract ? `
+        <div class="bg-[#f4f3f4] rounded-2xl p-5 space-y-2">
+          <h4 class="font-display text-[14px] font-medium text-[#141314]">Abstract</h4>
+          <p class="text-[13.5px] text-[#454545] leading-relaxed">${escapeHtml(p.abstract)}</p>
+        </div>
+      ` : ''}
+    </div>
+  `;
+
+  document.getElementById('details-modal').classList.remove('hidden');
+  lucide.createIcons();
+}
+
+async function inspectVenueModal(title, issn, sourceId) {
+  document.getElementById('modal-title').textContent = title || 'Venue Profile';
+  document.getElementById('modal-content').innerHTML = `
+    <div class="py-12 text-center text-[#5c5c5c] text-[13px]">Loading Scopus &amp; SCImago venue metrics...</div>
+  `;
+  document.getElementById('details-modal').classList.remove('hidden');
+
+  try {
+    const params = new URLSearchParams();
+    if (title) params.set('title', title);
+    if (issn) params.set('issn', issn);
+    if (sourceId) params.set('source_id', sourceId);
+    const resp = await fetch(`/api/venues/lookup?${params.toString()}`);
+    const data = await resp.json();
+    const q = data.evaluation || {};
+    const scopus = q.scopus || {};
+    const wos = q.web_of_science || {};
+    const scimago = q.scimago || {};
+
+    const catHtml = (scimago.categories || []).length
+      ? scimago.categories.map((c) => {
+          const cls = getQuartileBadgeClass(c.quartile, null, false);
+          return `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] ${cls}">${escapeHtml(c.name)}${c.quartile ? ` <strong class="font-medium">${escapeHtml(c.quartile)}</strong>` : ''}</span>`;
+        }).join('')
+      : '<span class="text-[12.5px] text-[#5c5c5c]">N/A</span>';
+
+    document.getElementById('modal-content').innerHTML = `
+      <div class="space-y-6 text-[13px]">
+        <div class="bg-[#f4f3f4] rounded-2xl p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5">
+          <div><span class="text-[#5c5c5c]">Venue</span><div class="text-[#141314] font-medium mt-0.5">${escapeHtml(q.journal_name)}</div></div>
+          <div><span class="text-[#5c5c5c]">Publisher</span><div class="text-[#141314] mt-0.5">${escapeHtml(q.publisher)}</div></div>
+          <div><span class="text-[#5c5c5c]">ISSN(s)</span><div class="text-[#141314] mt-0.5 tabular-nums">${escapeHtml(q.issn)}</div></div>
+          <div><span class="text-[#5c5c5c]">Country / Region</span><div class="text-[#141314] mt-0.5">${escapeHtml([q.country, q.region].filter(Boolean).join(' · ') || 'N/A')}</div></div>
+          <div><span class="text-[#5c5c5c]">Coverage</span><div class="text-[#141314] mt-0.5 tabular-nums">${escapeHtml(scopus.coverage || 'N/A')}</div></div>
+          <div><span class="text-[#5c5c5c]">Standing</span><div class="mt-0.5"><span class="status-pill"><span class="dot"></span>${escapeHtml(q.credibility_score || '')} (${q.credibility_points ?? 0}/100)</span></div></div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3.5 tabular-nums">
+          <div class="framed-panel p-4">
+            <div class="text-[12px] text-[#5c5c5c]">Best quartile</div>
+            <div class="font-display text-[24px] font-medium text-[#1e40af] mt-1">${escapeHtml(scimago.best_quartile || '—')}</div>
+          </div>
+          <div class="framed-panel p-4">
+            <div class="text-[12px] text-[#5c5c5c]">Global SJR rank</div>
+            <div class="font-display text-[24px] font-medium text-[#141314] mt-1">${scopus.rank ? `#${scopus.rank.toLocaleString()}` : '—'}</div>
+            <div class="text-[11px] text-[#5c5c5c] mt-0.5">${scopus.percentile ? `${scopus.percentile}th percentile` : ''}</div>
+          </div>
+          <div class="framed-panel p-4">
+            <div class="text-[12px] text-[#5c5c5c]">SJR / H-index</div>
+            <div class="font-display text-[20px] font-medium text-[#141314] mt-1.5">${scimago.sjr ?? '—'} <span class="text-[#8e8e96] font-normal">/</span> ${scimago.h_index ?? '—'}</div>
+          </div>
+          <div class="framed-panel p-4">
+            <div class="text-[12px] text-[#5c5c5c]">2-yr cit/doc</div>
+            <div class="font-display text-[24px] font-medium text-[#141314] mt-1">${scopus.citations_doc_2years ?? '—'}</div>
+          </div>
+        </div>
+
+        <div class="space-y-2.5">
+          <h4 class="font-display text-[14px] font-medium text-[#141314]">Subject categories &amp; quartiles</h4>
+          <div class="flex flex-wrap gap-2">${catHtml}</div>
+        </div>
+
+        <div class="space-y-2.5">
+          <h4 class="font-display text-[14px] font-medium text-[#141314]">Quartile &amp; SJR history</h4>
+          ${renderQuartileHistoryBars(scimago.history)}
+        </div>
+
+        <div class="flex flex-wrap gap-2 pt-2 border-t border-[#e8e8ea]">
+          <a href="${escapeAttr(scopus.verification_link || 'https://www.scopus.com/sources.uri')}" target="_blank" rel="noopener noreferrer" class="btn-pill-secondary !h-9 !px-4 !text-xs">Verify in Scopus →</a>
+          <a href="${escapeAttr(scimago.verification_link || 'https://www.scimagojr.com/')}" target="_blank" rel="noopener noreferrer" class="btn-pill-secondary !h-9 !px-4 !text-xs">Verify in SCImagoJR →</a>
+          <a href="${escapeAttr(wos.verification_link || 'https://mjl.clarivate.com/')}" target="_blank" rel="noopener noreferrer" class="btn-pill-secondary !h-9 !px-4 !text-xs">Check Clarivate MJL →</a>
+        </div>
+      </div>
+    `;
+    lucide.createIcons();
+  } catch (err) {
+    document.getElementById('modal-content').innerHTML = `<div class="text-[#991b1b] text-[13px]">Failed to load venue: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function sendSearchPaperToReview(idx) {
+  const item = discoverState.results[idx];
+  if (!item) return;
+  const p = item.paper || {};
+  const q = item.quality || {};
+
+  let sections = {
+    methodology: 'Methodology detailed in paper abstract/text.',
+    result: 'Results presented in publication.',
+    limitations: 'Review full text for study scope and limitations.',
+    relevance: p.topic ? `Relevant to ${p.topic}.` : 'Relevant to literature review.',
+  };
+
+  try {
+    const resp = await fetch('/api/papers/extract-from-search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: p.title || '',
+        abstract: p.abstract || '',
+        topic: p.topic || '',
+        field: p.field || '',
+      }),
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data.sections) sections = data.sections;
+    }
+  } catch (err) {
+    console.warn('Section extraction fallback:', err);
+  }
+
+  currentEvaluatedData = {
+    paper: {
+      title: p.title || '',
+      author: p.author || '',
+      journal: q.journal_name || p.journal || '',
+      year: p.year || '',
+      doi: p.doi || '',
+      methodology: sections.methodology || '',
+      result: sections.result || '',
+      limitations: sections.limitations || '',
+      relevance: sections.relevance || '',
+    },
+    evaluation: q,
+  };
+
+  renderEvaluationReport(currentEvaluatedData);
+  switchTab('evaluator');
+  setTimeout(() => {
+    document.getElementById('permission-gate-box').scrollIntoView({ behavior: 'smooth' });
+  }, 150);
+}
+
+// =========================================================================
+// TAB 2: JOURNAL & SCOPUS RANKINGS EXPLORER
+// =========================================================================
+
+function handleVenueSearch(e) {
+  e.preventDefault();
+  loadVenues(0);
+}
+
+function changeVenuePage(delta) {
+  const nextOffset = Math.max(0, venueState.offset + delta * venueState.limit);
+  loadVenues(nextOffset);
+}
+
+async function loadVenues(offset = 0) {
+  venueState.offset = offset;
+  venueState.loadedOnce = true;
+
+  const params = new URLSearchParams({
+    q: document.getElementById('venue-query-input').value.trim(),
+    quartile: document.getElementById('venue-quartile-select').value,
+    area: document.getElementById('venue-area-select').value,
+    venue_type: document.getElementById('venue-type-select').value,
+    open_access_only: document.getElementById('venue-oa-check').checked,
+    active_only: document.getElementById('venue-active-check').checked,
+    sort_by: document.getElementById('venue-sort-select').value,
+    limit: venueState.limit,
+    offset,
+  });
+
+  const tbody = document.getElementById('venues-table-body');
+  tbody.innerHTML = '<tr><td colspan="9" class="p-8 text-center text-slate-400">Querying local SCImago / Scopus catalog...</td></tr>';
+
+  try {
+    const resp = await fetch(`/api/venues/search?${params.toString()}`);
+    const data = await resp.json();
+    const venues = data.venues || [];
+    venueState.total = data.total || 0;
+
+    document.getElementById('venue-total-label').textContent = `${venueState.total.toLocaleString()} matching venues`;
+    document.getElementById('venue-prev-btn').disabled = offset <= 0;
+    document.getElementById('venue-next-btn').disabled = offset + venueState.limit >= venueState.total;
+    const startIdx = venueState.total ? offset + 1 : 0;
+    const endIdx = Math.min(offset + venues.length, venueState.total);
+    document.getElementById('venue-page-label').textContent = `Showing ${startIdx.toLocaleString()}–${endIdx.toLocaleString()} of ${venueState.total.toLocaleString()}`;
+
+    if (!venues.length) {
+      tbody.innerHTML = '<tr><td colspan="9" class="p-8 text-center text-slate-500">No venues matched those filters.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = venues.map((v) => {
+      const q = v.best_quartile || 'Unranked';
+      const qCls = getQuartileBadgeClass(q, null, false);
+      const cats = (v.categories || []).slice(0, 2).map((c) => `${c.name}${c.quartile ? ` (${c.quartile})` : ''}`).join('; ');
+      return `
+        <tr class="hover:bg-[#fafafb] transition cursor-pointer" onclick="inspectVenueModal('${escapeAttr(v.title)}', '${escapeAttr(v.issn)}', '${escapeAttr(v.source_id)}')">
+          <td class="py-3.5 px-4 whitespace-nowrap">
+            <div class="font-medium text-[#141314]">${v.rank ? `#${v.rank.toLocaleString()}` : '—'}</div>
+            ${v.percentile ? `<div class="text-[11px] text-[#5c5c5c]">${v.percentile}th pct</div>` : ''}
+          </td>
+          <td class="py-3.5 px-4">
+            <div class="font-medium text-[#141314] leading-snug">${escapeHtml(v.title)}</div>
+            <div class="text-[11.5px] text-[#5c5c5c] mt-0.5">${escapeHtml(v.publisher || 'Unknown')}${v.country ? ` · ${escapeHtml(v.country)}` : ''}${v.open_access ? ' · Open Access' : ''}</div>
+          </td>
+          <td class="py-3.5 px-4"><span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium ${qCls}">${escapeHtml(q)}</span></td>
+          <td class="py-3.5 px-4 text-right font-medium text-[#141314]">${v.sjr ?? '—'}</td>
+          <td class="py-3.5 px-4 text-right text-[#454545]">${v.h_index !== null ? v.h_index.toLocaleString() : '—'}</td>
+          <td class="py-3.5 px-4 text-right text-[#454545]">${v.citations_doc_2years ?? '—'}</td>
+          <td class="py-3.5 px-4 text-[#5c5c5c] whitespace-nowrap">${escapeHtml(v.coverage || String(v.latest_year || ''))}</td>
+          <td class="py-3.5 px-4 text-[#5c5c5c] max-w-[260px] truncate" title="${escapeHtml(cats)}">${escapeHtml(cats || '—')}</td>
+          <td class="py-3.5 px-4 text-right">
+            <button type="button" class="btn-pill-secondary h-7 px-3 text-[11.5px]">View</button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="9" class="p-8 text-center text-rose-400">Error: ${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+// =========================================================================
+// TAB 3: MULTIMODAL INPUT EVALUATOR
+// =========================================================================
+
+function setInputMode(mode) {
+  currentInputMode = mode;
+  ['image', 'text', 'doi', 'pdf'].forEach((m) => {
+    document.getElementById(`input-container-${m}`).classList.add('hidden');
+    document.getElementById(`mode-${m}-btn`).className = 'mode-btn';
+  });
+  document.getElementById(`input-container-${mode}`).classList.remove('hidden');
+  document.getElementById(`mode-${mode}-btn`).className = 'mode-btn active';
+  lucide.createIcons();
+}
+
+function setupDropZone() {
+  const dropZone = document.getElementById('drop-zone');
+  const fileInput = document.getElementById('file-input');
+  const pdfInput = document.getElementById('pdf-file-input');
+  if (!dropZone) return;
+
+  fileInput.addEventListener('change', (e) => {
+    if (e.target.files && e.target.files[0]) handleSelectedFile(e.target.files[0]);
+  });
+  pdfInput.addEventListener('change', (e) => {
+    if (e.target.files && e.target.files[0]) {
+      selectedFile = e.target.files[0];
+      document.getElementById('pdf-filename').textContent = `Selected: ${selectedFile.name} (${(selectedFile.size / 1024 / 1024).toFixed(2)} MB)`;
+    }
+  });
+
+  ['dragenter', 'dragover'].forEach((eventName) => {
+    dropZone.addEventListener(eventName, (e) => {
+      e.preventDefault();
+      dropZone.classList.add('border-blue-500', 'bg-blue-500/10');
+    }, false);
+  });
+  ['dragleave', 'drop'].forEach((eventName) => {
+    dropZone.addEventListener(eventName, (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('border-blue-500', 'bg-blue-500/10');
+    }, false);
+  });
+  dropZone.addEventListener('drop', (e) => {
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) handleSelectedFile(e.dataTransfer.files[0]);
+  });
+}
+
+function handleSelectedFile(file) {
+  selectedFile = file;
+  if (file.type.startsWith('image/')) {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      document.getElementById('preview-img').src = e.target.result;
+      document.getElementById('preview-filename').textContent = `${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+      document.getElementById('drop-zone-idle').classList.add('hidden');
+      document.getElementById('drop-zone-preview').classList.remove('hidden');
+    };
+    reader.readAsDataURL(file);
+  } else if (file.name.toLowerCase().endsWith('.pdf')) {
+    setInputMode('pdf');
+    document.getElementById('pdf-filename').textContent = `Selected: ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB)`;
+  }
+}
+
+function clearSelectedFile(e) {
+  if (e) e.stopPropagation();
+  selectedFile = null;
+  const fileEl = document.getElementById('file-input');
+  if (fileEl) fileEl.value = '';
+  document.getElementById('drop-zone-idle').classList.remove('hidden');
+  document.getElementById('drop-zone-preview').classList.add('hidden');
+}
+
+async function startEvaluation() {
+  const evalBtn = document.getElementById('evaluate-btn');
+  const evalBtnText = document.getElementById('evaluate-btn-text');
+  const loadingIndicator = document.getElementById('loading-indicator');
+  const loadingSubtext = document.getElementById('loading-subtext');
+  const reportCard = document.getElementById('evaluation-report-card');
+
+  let textContent = null;
+  let doiVal = null;
+  let fileToUpload = null;
+
+  if (currentInputMode === 'image') {
+    if (!selectedFile) return alert('Please upload or drag & drop an image screenshot.');
+    fileToUpload = selectedFile;
+  } else if (currentInputMode === 'text') {
+    textContent = document.getElementById('text-input').value.trim();
+    if (!textContent) return alert('Please paste the paper text, title, or abstract.');
+  } else if (currentInputMode === 'doi') {
+    doiVal = document.getElementById('doi-input').value.trim();
+    if (!doiVal) return alert('Please enter a DOI or URL.');
+  } else if (currentInputMode === 'pdf') {
+    if (!selectedFile) return alert('Please select a PDF file.');
+    fileToUpload = selectedFile;
+  }
+
+  evalBtn.disabled = true;
+  evalBtnText.textContent = 'Evaluating...';
+  loadingIndicator.classList.remove('hidden');
+  reportCard.classList.add('hidden');
+  loadingSubtext.textContent = 'Querying OpenAlex, Crossref, Scopus 2025, CORE 2026 & SCImago...';
+
+  if (fileToUpload && fileToUpload.type.startsWith('image/')) {
+    try {
+      loadingSubtext.textContent = 'Scanning screenshot via Optical Character Recognition...';
+      const ocrResult = await Tesseract.recognize(fileToUpload, 'eng', {
+        logger: (m) => {
+          if (m.status === 'recognizing text') {
+            loadingSubtext.textContent = `OCR in progress: ${Math.round(m.progress * 100)}%`;
+          }
+        },
+      });
+      textContent = ocrResult.data.text;
+    } catch (ocrErr) {
+      console.warn('Local OCR note:', ocrErr);
+    }
+  }
+
+  const formData = new FormData();
+  formData.append('input_type', currentInputMode);
+  if (textContent) formData.append('text_content', textContent);
+  if (doiVal) formData.append('doi', doiVal);
+  if (fileToUpload) formData.append('file', fileToUpload);
+
+  try {
+    const resp = await fetch('/api/evaluate', { method: 'POST', body: formData });
+    const data = await resp.json();
+    if (!data.success) throw new Error(data.detail || 'Evaluation failed');
+    currentEvaluatedData = data;
+    renderEvaluationReport(data);
+  } catch (err) {
+    alert(`Error evaluating paper: ${err.message}`);
+  } finally {
+    evalBtn.disabled = false;
+    evalBtnText.textContent = 'Generate Evaluation Report';
+    loadingIndicator.classList.add('hidden');
+  }
+}
+
+function renderEvaluationReport(data) {
+  const reportCard = document.getElementById('evaluation-report-card');
+  const paper = data.paper || {};
+  const evalData = data.evaluation || {};
+  const scopus = evalData.scopus || {};
+  const wos = evalData.web_of_science || {};
+  const scimago = evalData.scimago || {};
+
+  document.getElementById('eval-paper-title').textContent = paper.title || 'Untitled Paper';
+  document.getElementById('eval-paper-authors').textContent = paper.author || 'Authors not identified';
+  document.getElementById('eval-paper-venue').textContent = evalData.journal_name || paper.journal || 'Venue unknown';
+  document.getElementById('eval-paper-year').textContent = paper.year ? `(${paper.year})` : '';
+  document.getElementById('eval-paper-doi').textContent = paper.doi ? `DOI: ${paper.doi}` : '';
+
+  const credScoreEl = document.getElementById('eval-credibility-score');
+  credScoreEl.textContent = evalData.credibility_score || 'Evaluation Complete';
+  const badgeBox = document.getElementById('credibility-badge-box');
+  badgeBox.className = 'p-4 rounded-xl border bg-slate-900/90 text-right min-w-[240px]';
+  if (evalData.credibility_badge === 'success') {
+    credScoreEl.className = 'text-base font-bold mt-0.5 text-emerald-400';
+    badgeBox.classList.add('border-emerald-500/40');
+  } else if (evalData.credibility_badge === 'primary') {
+    credScoreEl.className = 'text-base font-bold mt-0.5 text-blue-400';
+    badgeBox.classList.add('border-blue-500/40');
+  } else if (evalData.credibility_badge === 'warning') {
+    credScoreEl.className = 'text-base font-bold mt-0.5 text-amber-400';
+    badgeBox.classList.add('border-amber-500/40');
+  } else {
+    credScoreEl.className = 'text-base font-bold mt-0.5 text-rose-400';
+    badgeBox.classList.add('border-rose-500/40');
+  }
+  const coreLabel = evalData.core_conference ? ` • CORE ${evalData.core_conference.rank}` : '';
+  document.getElementById('eval-quartile-badge').textContent =
+    `SCImago: ${scimago.best_quartile || 'Unranked'}${coreLabel} • Score: ${evalData.credibility_points || 0}/100`;
+
+  // 1. Scopus
+  document.getElementById('scopus-status-pill').textContent = scopus.is_indexed ? 'INDEXED' : (scopus.discontinued ? 'ENDED' : 'NOT LISTED');
+  document.getElementById('scopus-status-pill').className = scopus.is_indexed
+    ? 'text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+    : 'text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400';
+  document.getElementById('scopus-status-text').textContent = scopus.status || 'N/A';
+  document.getElementById('scopus-rank-text').textContent = scopus.rank
+    ? `#${scopus.rank.toLocaleString()} / ${Number(scopus.total_ranked || 32193).toLocaleString()} (${scopus.percentile}th pct)`
+    : 'N/A';
+  document.getElementById('scopus-citescore-text').textContent = scopus.citescore_official ?? scopus.citations_doc_2years ?? 'N/A';
+  document.getElementById('scopus-id-text').textContent = scopus.source_id ? `#${scopus.source_id}` : 'Search by venue';
+  document.getElementById('scopus-details-text').textContent = scopus.details || '';
+  document.getElementById('scopus-link-btn').href = scopus.verification_link || 'https://www.scopus.com/sources.uri';
+
+  // 2. WoS / CWTS
+  document.getElementById('wos-status-pill').textContent = wos.is_indexed ? 'CWTS CORE' : 'OTHER / CHECK';
+  document.getElementById('wos-status-pill').className = wos.is_indexed
+    ? 'text-xs font-semibold px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-400 border border-cyan-500/30'
+    : 'text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400';
+  document.getElementById('wos-status-text').textContent = wos.status || 'N/A';
+  document.getElementById('wos-if-text').textContent = wos.impact_factor_proxy ?? 'N/A';
+  document.getElementById('wos-oa-text').textContent = wos.in_doaj ? 'Yes (DOAJ Verified)' : (wos.is_open_access ? 'Open Access' : 'Subscription / Hybrid');
+  document.getElementById('wos-details-text').textContent = wos.details || '';
+  document.getElementById('wos-link-btn').href = wos.verification_link || 'https://mjl.clarivate.com/';
+
+  // 3. SCImago
+  document.getElementById('scimago-status-pill').textContent = scimago.best_quartile || 'UNRANKED';
+  document.getElementById('scimago-status-pill').className = 'text-xs font-semibold px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30';
+  document.getElementById('scimago-quartile-text').textContent = scimago.best_quartile || 'Unranked';
+  document.getElementById('scimago-hindex-text').textContent = scimago.h_index ?? 'N/A';
+  document.getElementById('scimago-sjr-text').textContent = scimago.sjr ?? 'N/A';
+  document.getElementById('scimago-details-text').textContent = scimago.details || '';
+  document.getElementById('scimago-link-btn').href = scimago.verification_link || 'https://www.scimagojr.com/';
+
+  const compEl = document.getElementById('eval-comparative-text');
+  compEl.innerHTML = (evalData.comparative_analysis || '')
+    .split('\n\n')
+    .map((p) => `<p>${escapeHtml(p).replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')}</p>`)
+    .join('');
+
+  document.getElementById('field-title').value = paper.title || '';
+  document.getElementById('field-author').value = paper.author || '';
+  document.getElementById('field-journal').value = evalData.journal_name || paper.journal || '';
+  document.getElementById('field-year').value = paper.year || '';
+  document.getElementById('field-doi').value = paper.doi || '';
+  document.getElementById('field-relevance').value = paper.relevance || '';
+  document.getElementById('field-methodology').value = paper.methodology || '';
+  document.getElementById('field-result').value = paper.result || '';
+  document.getElementById('field-limitations').value = paper.limitations || '';
+
+  reportCard.classList.remove('hidden');
+  reportCard.scrollIntoView({ behavior: 'smooth' });
+  lucide.createIcons();
+}
+
+function discardPaper() {
+  if (confirm('Discard this evaluated paper without saving to the literature review table?')) {
+    document.getElementById('evaluation-report-card').classList.add('hidden');
+    clearSelectedFile();
+    document.getElementById('text-input').value = '';
+    document.getElementById('doi-input').value = '';
+    currentEvaluatedData = null;
+  }
+}
+
+async function approveAndAddToTable() {
+  if (!currentEvaluatedData) return;
+
+  const evalData = currentEvaluatedData.evaluation || {};
+  const scopus = evalData.scopus || {};
+  const wos = evalData.web_of_science || {};
+  const scimago = evalData.scimago || {};
+
+  const payload = {
+    title: document.getElementById('field-title').value.trim(),
+    author: document.getElementById('field-author').value.trim(),
+    journal: document.getElementById('field-journal').value.trim(),
+    year: document.getElementById('field-year').value.trim(),
+    doi: document.getElementById('field-doi').value.trim(),
+    methodology: document.getElementById('field-methodology').value.trim(),
+    result: document.getElementById('field-result').value.trim(),
+    limitations: document.getElementById('field-limitations').value.trim(),
+    relevance: document.getElementById('field-relevance').value.trim(),
+    scopus_status: scopus.status || 'Unknown',
+    scopus_citescore: scopus.citescore_approx || null,
+    wos_status: wos.status || 'Unknown',
+    wos_impact_factor: wos.impact_factor_proxy || null,
+    scimago_quartile: scimago.best_quartile || 'Unknown',
+    scimago_h_index: scimago.h_index || null,
+    credibility_score: evalData.credibility_score || 'Unverified',
+    evaluation_report: evalData,
+  };
+
+  try {
+    const resp = await fetch('/api/papers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const res = await resp.json();
+    if (res.success) {
+      alert('Paper successfully approved and added to your literature review table!');
+      document.getElementById('evaluation-report-card').classList.add('hidden');
+      clearSelectedFile();
+      document.getElementById('text-input').value = '';
+      document.getElementById('doi-input').value = '';
+      currentEvaluatedData = null;
+      switchTab('table');
+    }
+  } catch (err) {
+    alert(`Failed to add paper: ${err.message}`);
+  }
+}
+
+// =========================================================================
+// TAB 4: LITERATURE REVIEW TABLE
+// =========================================================================
+
+async function loadPapers(search = '') {
+  try {
+    const url = search ? `/api/papers?search=${encodeURIComponent(search)}` : '/api/papers';
+    const resp = await fetch(url);
+    const data = await resp.json();
+    papersCache = data.papers || [];
+    renderLiteratureTable(papersCache);
+  } catch (e) {
+    console.error('Error loading papers:', e);
+  }
+}
+
+function renderLiteratureTable(papers) {
+  const tbody = document.getElementById('literature-table-body');
+  const countBadge = document.getElementById('nav-count-badge');
+  const rowCount = document.getElementById('table-row-count');
+  const lastSync = document.getElementById('last-sync-time');
+  const kSaved = document.getElementById('kpi-saved-papers');
+  const homeSaved = document.getElementById('home-saved-papers');
+
+  countBadge.textContent = papers.length;
+  rowCount.textContent = `${papers.length} paper${papers.length === 1 ? '' : 's'}`;
+  lastSync.textContent = `Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  if (kSaved) kSaved.textContent = papers.length.toLocaleString();
+
+  if (homeSaved) {
+    if (!papers.length) {
+      homeSaved.innerHTML = `
+        <div class="text-center py-8 px-4 space-y-2.5">
+          <p class="text-[13.5px] font-medium text-[#141314]">No saved papers yet</p>
+          <p class="text-[12.5px] text-[#5c5c5c]">Search above or evaluate a PDF, screenshot, or DOI to start building your review matrix.</p>
+          <button type="button" onclick="switchTab('evaluator')" class="btn-pill-secondary h-8 px-4 text-xs mt-1">Evaluate input</button>
+        </div>
+      `;
+    } else {
+      homeSaved.innerHTML = papers.slice(0, 5).map((p) => {
+        const q = p.scimago_quartile || '—';
+        const qCls = getQuartileBadgeClass(q, null, false);
+        return `
+          <div onclick="viewPaperDetails(${p.id})" class="framed-panel hover:border-[#ccccd2] p-3.5 cursor-pointer transition space-y-1.5">
+            <div class="text-[13px] font-medium text-[#141314] leading-snug line-clamp-2">${escapeHtml(p.title)}</div>
+            <div class="flex items-center justify-between gap-2 text-[11.5px] text-[#5c5c5c]">
+              <span class="truncate">${escapeHtml(p.journal || 'Unknown venue')}${p.year ? ` · ${escapeHtml(p.year)}` : ''}</span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 ${qCls}">${escapeHtml(q)}</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+
+  if (papers.length === 0) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="11" class="text-center py-14 text-[#5c5c5c] text-sm">
+          <p class="font-medium text-[#141314]">No papers in the literature review table yet</p>
+          <button type="button" onclick="switchTab('discover')" class="text-xs text-[#1e40af] hover:underline mt-2">Search and add research papers →</button>
+        </td>
+      </tr>
+    `;
+    lucide.createIcons();
+    return;
+  }
+
+  tbody.innerHTML = papers.map((p, index) => {
+    const quartile = p.scimago_quartile || '—';
+    const qColor = getQuartileBadgeClass(quartile, null, false);
+    return `
+      <tr class="hover:bg-[#fafafb] transition">
+        <td class="py-3.5 px-3.5 text-center text-[#5c5c5c]">${index + 1}</td>
+        <td class="py-3.5 px-3.5 max-w-[260px]">
+          <div class="font-medium text-[#141314] line-clamp-2 leading-snug" title="${escapeHtml(p.title)}">${escapeHtml(p.title)}</div>
+          <div class="flex items-center gap-1.5 mt-1.5">
+            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium ${qColor}">${escapeHtml(quartile)}</span>
+            <span class="text-[11px] text-[#5c5c5c] truncate max-w-[140px]">${escapeHtml(p.credibility_score || '')}</span>
+          </div>
+        </td>
+        <td class="py-3.5 px-3.5 text-[#454545] max-w-[160px]"><div class="line-clamp-2" title="${escapeHtml(p.author)}">${escapeHtml(p.author)}</div></td>
+        <td class="py-3.5 px-3.5 max-w-[170px]"><div class="line-clamp-2 font-medium text-[#141314]" title="${escapeHtml(p.journal)}">${escapeHtml(p.journal)}</div></td>
+        <td class="py-3.5 px-3.5 text-center text-[#454545]">${escapeHtml(p.year || '')}</td>
+        <td class="py-3.5 px-3.5 text-[11.5px] text-[#1e40af] max-w-[140px] truncate">
+          ${p.doi ? `<a href="https://doi.org/${encodeURIComponent(p.doi)}" target="_blank" class="hover:underline truncate block" title="${escapeHtml(p.doi)}">${escapeHtml(p.doi)}</a>` : '<span class="text-[#8e8e96]">—</span>'}
+        </td>
+        <td class="py-3.5 px-3.5 text-[#454545] max-w-[240px]"><div class="line-clamp-3 text-[12px] leading-relaxed">${escapeHtml(p.methodology || '—')}</div></td>
+        <td class="py-3.5 px-3.5 text-[#454545] max-w-[240px]"><div class="line-clamp-3 text-[12px] leading-relaxed">${escapeHtml(p.result || '—')}</div></td>
+        <td class="py-3.5 px-3.5 text-[#454545] max-w-[200px]"><div class="line-clamp-3 text-[12px] leading-relaxed">${escapeHtml(p.limitations || '—')}</div></td>
+        <td class="py-3.5 px-3.5 text-[#454545] max-w-[190px]"><div class="line-clamp-3 text-[12px] leading-relaxed">${escapeHtml(p.relevance || '—')}</div></td>
+        <td class="py-3.5 px-3.5 text-right whitespace-nowrap">
+          <div class="inline-flex items-center gap-1">
+            <button onclick="viewPaperDetails(${p.id})" title="View Full Report" class="w-7 h-7 rounded-full border border-[#e0e0e4] bg-white hover:bg-[#f4f3f4] inline-flex items-center justify-center text-[#454545] hover:text-[#141314] transition"><i data-lucide="eye" class="w-3.5 h-3.5"></i></button>
+            <button onclick="deletePaperRow(${p.id})" title="Delete Row" class="w-7 h-7 rounded-full border border-[#e0e0e4] bg-white hover:bg-[#fef2f2] hover:border-[#f3c8c8] inline-flex items-center justify-center text-[#5c5c5c] hover:text-[#991b1b] transition"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  lucide.createIcons();
+}
+
+function filterTable() {
+  const query = document.getElementById('table-search-input').value.toLowerCase().trim();
+  if (!query) return renderLiteratureTable(papersCache);
+  const filtered = papersCache.filter((p) =>
+    (p.title || '').toLowerCase().includes(query) ||
+    (p.author || '').toLowerCase().includes(query) ||
+    (p.journal || '').toLowerCase().includes(query) ||
+    (p.methodology || '').toLowerCase().includes(query) ||
+    (p.result || '').toLowerCase().includes(query) ||
+    (p.relevance || '').toLowerCase().includes(query)
+  );
+  renderLiteratureTable(filtered);
+}
+
+function viewPaperDetails(paperId) {
+  const paper = papersCache.find((p) => p.id === paperId);
+  if (!paper) return;
+
+  document.getElementById('modal-title').textContent = paper.title || 'Paper Details';
+  document.getElementById('modal-content').innerHTML = `
+    <div class="space-y-5 text-[13px]">
+      <div class="bg-[#f4f3f4] rounded-2xl p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5">
+        <div><span class="text-[#5c5c5c]">Authors</span><div class="text-[#141314] font-medium mt-0.5">${escapeHtml(paper.author || 'Unknown')}</div></div>
+        <div><span class="text-[#5c5c5c]">Journal</span><div class="text-[#141314] font-medium mt-0.5">${escapeHtml(paper.journal || 'Unknown')}</div></div>
+        <div><span class="text-[#5c5c5c]">Year</span><div class="text-[#141314] mt-0.5 tabular-nums">${escapeHtml(paper.year || '—')}</div></div>
+        <div><span class="text-[#5c5c5c]">DOI</span><div class="mt-0.5 tabular-nums">${paper.doi ? `<a href="https://doi.org/${encodeURIComponent(paper.doi)}" target="_blank" rel="noopener noreferrer" class="text-[#1e40af] hover:underline">${escapeHtml(paper.doi)}</a>` : '<span class="text-[#5c5c5c]">N/A</span>'}</div></div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 tabular-nums">
+        <div class="framed-panel p-4 space-y-1">
+          <div class="font-display text-[13.5px] font-medium text-[#141314]">Scopus Indexing</div>
+          <div class="text-[12.5px] text-[#454545]">${escapeHtml(paper.scopus_status || 'Unknown')}</div>
+          <div class="text-[12px] text-[#5c5c5c]">CiteScore / Density: ${paper.scopus_citescore ?? '—'}</div>
+        </div>
+        <div class="framed-panel p-4 space-y-1">
+          <div class="font-display text-[13.5px] font-medium text-[#141314]">WoS / CWTS</div>
+          <div class="text-[12.5px] text-[#454545]">${escapeHtml(paper.wos_status || 'Unknown')}</div>
+          <div class="text-[12px] text-[#5c5c5c]">2-Yr Cit/Doc: ${paper.wos_impact_factor ?? '—'}</div>
+        </div>
+        <div class="framed-panel p-4 space-y-1">
+          <div class="font-display text-[13.5px] font-medium text-[#141314]">SCImago (SJR)</div>
+          <div class="text-[12.5px] text-[#454545]">Quartile: <span class="font-medium text-[#1e40af]">${escapeHtml(paper.scimago_quartile || '—')}</span></div>
+          <div class="text-[12px] text-[#5c5c5c]">H-Index: ${paper.scimago_h_index ?? '—'}</div>
+        </div>
+      </div>
+
+      <div class="framed-panel divide-y divide-[#ececef]">
+        <div class="p-4 space-y-1">
+          <div class="text-[12px] font-medium text-[#5c5c5c]">Methodology</div>
+          <p class="text-[13.5px] text-[#141314] leading-relaxed">${escapeHtml(paper.methodology || '—')}</p>
+        </div>
+        <div class="p-4 space-y-1">
+          <div class="text-[12px] font-medium text-[#5c5c5c]">Result</div>
+          <p class="text-[13.5px] text-[#141314] leading-relaxed">${escapeHtml(paper.result || '—')}</p>
+        </div>
+        <div class="p-4 space-y-1">
+          <div class="text-[12px] font-medium text-[#5c5c5c]">Limitations</div>
+          <p class="text-[13.5px] text-[#141314] leading-relaxed">${escapeHtml(paper.limitations || '—')}</p>
+        </div>
+        <div class="p-4 space-y-1">
+          <div class="text-[12px] font-medium text-[#5c5c5c]">Relevance</div>
+          <p class="text-[13.5px] text-[#141314] leading-relaxed">${escapeHtml(paper.relevance || '—')}</p>
+        </div>
+      </div>
+    </div>
+  `;
+  document.getElementById('details-modal').classList.remove('hidden');
+  lucide.createIcons();
+}
+
+function closeModal() {
+  document.getElementById('details-modal').classList.add('hidden');
+}
+
+async function deletePaperRow(paperId) {
+  if (!confirm('Are you sure you want to remove this paper from the literature review table?')) return;
+  try {
+    const resp = await fetch(`/api/papers/${paperId}`, { method: 'DELETE' });
+    const res = await resp.json();
+    if (res.success) loadPapers();
+  } catch (err) {
+    alert(`Failed to delete: ${err.message}`);
+  }
+}
+
+function exportData(fmt) {
+  if (fmt === 'markdown') {
+    fetch('/api/export/markdown')
+      .then((r) => r.text())
+      .then((text) => {
+        navigator.clipboard.writeText(text);
+        alert('Literature Review table copied to clipboard in Markdown format!');
+      })
+      .catch((err) => alert('Failed to export markdown: ' + err));
+    return;
+  }
+  window.location.href = `/api/export/${fmt}`;
+}
+
+async function loadSettings() {
+  try {
+    const resp = await fetch('/api/settings');
+    const data = await resp.json();
+    document.getElementById('gemini-status-label').textContent = data.gemini_api_key_status;
+    document.getElementById('elsevier-status-label').textContent = data.elsevier_api_key_status;
+    document.getElementById('openalex-status-label').textContent = data.openalex_api_key_status;
+  } catch (err) {
+    console.error('Settings load error:', err);
+  }
+}
+
+async function saveSettings() {
+  const geminiKey = document.getElementById('settings-gemini-key').value;
+  const elsevierKey = document.getElementById('settings-elsevier-key').value;
+  const openalexKey = document.getElementById('settings-openalex-key').value;
+
+  const payload = {};
+  if (geminiKey) payload.gemini_api_key = geminiKey;
+  if (elsevierKey) payload.elsevier_api_key = elsevierKey;
+  if (openalexKey) payload.openalex_api_key = openalexKey;
+
+  try {
+    const resp = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const res = await resp.json();
+    if (res.success) {
+      alert('Settings saved successfully!');
+      loadSettings();
+      document.getElementById('settings-gemini-key').value = '';
+      document.getElementById('settings-elsevier-key').value = '';
+      document.getElementById('settings-openalex-key').value = '';
+    }
+  } catch (err) {
+    alert(`Failed to save settings: ${err.message}`);
+  }
+}
+
+function openManualAddModal() {
+  currentEvaluatedData = {
+    paper: {
+      title: 'New Research Paper',
+      author: '',
+      journal: '',
+      year: new Date().getFullYear().toString(),
+      doi: '',
+      methodology: '',
+      result: '',
+      limitations: '',
+      relevance: '',
+    },
+    evaluation: {
+      scopus: { status: 'Manually Added', is_indexed: false, citescore_approx: null },
+      web_of_science: { status: 'Manually Added', is_indexed: false, impact_factor_proxy: null },
+      scimago: { status: 'Manual Entry', best_quartile: 'Custom', h_index: null },
+      credibility_score: 'Manual Entry',
+      credibility_badge: 'primary',
+      comparative_analysis: 'Manually inputted paper entry without automated API evaluation.',
+    },
+  };
+  renderEvaluationReport(currentEvaluatedData);
+  switchTab('evaluator');
+}
+
+function escapeHtml(text) {
+  if (text === null || text === undefined) return '';
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+function escapeAttr(text) {
+  return escapeHtml(text).replace(/`/g, '&#096;');
+}

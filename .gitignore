@@ -1,0 +1,24 @@
+# Virtual environments
+.venv/
+venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local config & secrets
+config.json
+.env
+.env.*
+
+# Local runtime database, exports & scratch files
+reflow.db
+reflow.db-*
+literature_review.csv
+literature_review.xlsx
+Pasted image.png
+
+# OS / Editor
+.DS_Store
+Thumbs.db
