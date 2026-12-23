@@ -155,6 +155,29 @@ html.dark .toggle-chip {
   border-color: var(--hairline-soft);
 }
 
+html.dark .mode-switcher {
+  background: #0b0b0e;
+  border: 1px solid var(--hairline-soft);
+}
+html.dark .mode-btn:hover:not(.active) {
+  background: #191920;
+}
+
+html.dark #drop-zone,
+html.dark #input-container-pdf > div {
+  background-color: #0d0d11 !important;
+  border-color: #32323c !important;
+}
+html.dark #drop-zone:hover,
+html.dark #input-container-pdf > div:hover {
+  background-color: #131319 !important;
+  border-color: var(--text) !important;
+}
+html.dark #drop-zone.border-blue-500 {
+  border-color: var(--status) !important;
+  background-color: var(--status-soft) !important;
+}
+
 html.dark .q-badge-q2 {
   background: rgba(96, 165, 250, 0.10);
   border-color: rgba(96, 165, 250, 0.22);

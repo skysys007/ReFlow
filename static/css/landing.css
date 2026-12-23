@@ -131,13 +131,47 @@ html.dark .chip.selected {
   color: var(--status-text);
 }
 
+html.dark .app-tab.active,
+html.dark .search-go,
+html.dark .mode-pill.active {
+  background: var(--action);
+  color: #0a0a0c;
+}
+
+html.dark .ingest-modes {
+  background: #0b0b0e;
+  padding: 5px;
+  border-radius: 11px;
+  border: 1px solid var(--hairline-soft);
+}
+
+html.dark .mode-pill {
+  background: transparent;
+  color: var(--text-muted);
+}
+html.dark .mode-pill:hover {
+  background: #1a1a22;
+  color: var(--text);
+}
+
 html.dark .app-topbar,
-html.dark .feature-frame,
+html.dark .feature-stage,
 html.dark .step-card,
 html.dark .quote-card,
 html.dark .plan-card {
   background-color: var(--surface);
   border: 1px solid #1d1d24;
+}
+
+html.dark .ui-frame {
+  background-color: #111115;
+  border-color: var(--hairline-soft);
+  box-shadow: 0 16px 36px -22px rgba(0, 0, 0, 0.78);
+}
+
+html.dark .ui-frame-head {
+  background-color: #0f0f13;
+  border-color: var(--hairline-soft);
 }
 
 html.dark .plan-card.recommended {
