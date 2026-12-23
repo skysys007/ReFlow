@@ -258,13 +258,24 @@ function renderDiscoverResults(data) {
   document.getElementById('discover-summary-pills').innerHTML = pillsHtml;
 
   if (results.length === 0) {
-    listEl.innerHTML = `
-      <div class="glass-panel p-12 text-center space-y-2 text-[#5c5c5c]">
-        <i data-lucide="search-x" class="w-8 h-8 mx-auto text-[#8e8e96]"></i>
-        <p class="text-sm font-medium text-[#141314]">No papers matched your current filters</p>
-        <p class="text-xs">Try broadening the quartile filter, toggling off Scopus Active, or widening the year range.</p>
-      </div>
-    `;
+    if (data.error) {
+      listEl.innerHTML = `
+        <div class="glass-panel p-10 text-center space-y-2 text-[#5c5c5c]">
+          <i data-lucide="alert-triangle" class="w-8 h-8 mx-auto text-[#854d0e]"></i>
+          <p class="text-sm font-medium text-[#141314]">Search provider temporarily unavailable</p>
+          <p class="text-xs max-w-xl mx-auto break-words">${escapeHtml(data.error)}</p>
+          <p class="text-xs text-[#8e8e96] pt-1">Try again shortly, switch Provider to Crossref or arXiv, or add a free OpenAlex API key in Settings.</p>
+        </div>
+      `;
+    } else {
+      listEl.innerHTML = `
+        <div class="glass-panel p-12 text-center space-y-2 text-[#5c5c5c]">
+          <i data-lucide="search-x" class="w-8 h-8 mx-auto text-[#8e8e96]"></i>
+          <p class="text-sm font-medium text-[#141314]">No papers matched your current filters</p>
+          <p class="text-xs">Try broadening the quartile filter, toggling off Scopus Active, or widening the year range.</p>
+        </div>
+      `;
+    }
     pagEl.classList.add('hidden');
     lucide.createIcons();
     return;

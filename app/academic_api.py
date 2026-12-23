@@ -165,9 +165,9 @@ def _format_crossref_work(item: dict, fallback_doi: str = "") -> dict:
     journal = (containers[0] if isinstance(containers, list) else containers) if containers else ""
 
     year = ""
-    issued = item.get("issued", {}).get("date-parts", [[]])[0]
-    if issued:
-        year = str(issued[0])
+    issued = (item.get("issued") or {}).get("date-parts") or [[]]
+    if issued and issued[0] and issued[0][0] is not None:
+        year = str(issued[0][0])
 
     doi = item.get("DOI") or fallback_doi
     issn_list = item.get("ISSN") or []
@@ -276,8 +276,9 @@ def search_crossref_works(
     if cached is not None:
         return cached
 
+    error_msg = None
     try:
-        resp = requests.get("https://api.crossref.org/works", params=params, headers=HEADERS, timeout=15)
+        resp = requests.get("https://api.crossref.org/works", params=params, headers=HEADERS, timeout=20)
         if resp.status_code == 200:
             msg = resp.json().get("message", {})
             items = [_format_crossref_work(it) for it in msg.get("items", [])]
@@ -290,9 +291,12 @@ def search_crossref_works(
             }
             _cache_set(cache_key, res)
             return res
+        error_msg = f"Crossref HTTP {resp.status_code}"
+        print(f"Crossref search HTTP {resp.status_code}: {resp.text[:200]}")
     except Exception as e:
+        error_msg = f"Crossref error: {e}"
         print("Crossref search error:", e)
-    return {"provider": "crossref", "total": 0, "page": page, "per_page": per_page, "results": []}
+    return {"provider": "crossref", "error": error_msg, "total": 0, "page": page, "per_page": per_page, "results": []}
 
 
 def search_arxiv_works(query: str, page: int = 1, per_page: int = 15) -> dict:
@@ -450,7 +454,7 @@ def search_openalex_works(
         return cached
 
     try:
-        resp = requests.get("https://api.openalex.org/works", params=params, headers=HEADERS, timeout=5)
+        resp = requests.get("https://api.openalex.org/works", params=params, headers=HEADERS, timeout=10)
         if resp.status_code == 200:
             data = resp.json()
             meta = data.get("meta", {})
@@ -466,9 +470,15 @@ def search_openalex_works(
             return out
         else:
             print(f"OpenAlex search HTTP {resp.status_code}: {resp.text[:200]}")
+            err_msg = (
+                "OpenAlex anonymous rate limit reached (HTTP 429). "
+                "Add a free OPENALEX_API_KEY in Settings (or Render environment variables), retry in a minute, or switch provider."
+                if resp.status_code == 429
+                else f"OpenAlex HTTP {resp.status_code}"
+            )
             return {
                 "provider": "openalex",
-                "error": f"HTTP {resp.status_code}",
+                "error": err_msg,
                 "total": 0,
                 "page": page,
                 "per_page": per_page,
@@ -476,7 +486,7 @@ def search_openalex_works(
             }
     except Exception as e:
         print("OpenAlex search error:", e)
-        return {"provider": "openalex", "error": str(e), "total": 0, "page": page, "per_page": per_page, "results": []}
+        return {"provider": "openalex", "error": f"OpenAlex error: {e}", "total": 0, "page": page, "per_page": per_page, "results": []}
 
 
 def search_papers(
@@ -528,6 +538,9 @@ def search_papers(
         if cr_res.get("results"):
             cr_res["fallback_from"] = oa_res.get("error") or "openalex_empty"
             return cr_res
+        errors = [e for e in (oa_res.get("error"), cr_res.get("error")) if e]
+        if errors:
+            oa_res["error"] = " | ".join(errors)
 
     return oa_res
 
