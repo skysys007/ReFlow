@@ -1,0 +1,13 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+config.json
+.env
+.env.*
+reflow.db
+reflow.db-*
+literature_review.csv
+literature_review.xlsx
+Pasted image.png

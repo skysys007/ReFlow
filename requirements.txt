@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+requests
+httpx
+python-multipart
+openpyxl
+pydantic
+pypdf
+google-genai
+beautifulsoup4
