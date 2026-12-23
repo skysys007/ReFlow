@@ -81,10 +81,10 @@ html.dark .app-header {
   background: rgba(12, 12, 14, 0.90);
 }
 
-html.dark .app-header svg rect {
+html.dark .app-header .brand-mark rect {
   fill: var(--inverse-bg);
 }
-html.dark .app-header svg path {
+html.dark .app-header .brand-mark path {
   stroke: var(--inverse-text);
 }
 
