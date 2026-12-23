@@ -14,6 +14,7 @@ from .auth import (
     get_current_user,
     get_export_user,
     hash_password,
+    seed_owner_account,
     verify_password,
 )
 from .config import BASE_DIR, load_config, save_config
@@ -29,6 +30,8 @@ from .database import (
     get_user_by_email,
     update_paper,
 )
+
+seed_owner_account()
 from .evaluator import evaluate_journal, evaluate_paper_quality
 from .extractor import extract_paper_info, extract_sections_from_abstract
 from .rankings import get_rankings_overview, lookup_sjr_venue, search_venues

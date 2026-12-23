@@ -19,16 +19,28 @@ DEFAULT_CONFIG = {
 
 
 def load_config() -> dict:
+    cfg = DEFAULT_CONFIG.copy()
     if CONFIG_FILE.exists():
         try:
             with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                cfg = DEFAULT_CONFIG.copy()
-                cfg.update(data)
-                return cfg
+                for k, v in data.items():
+                    if v or k not in ("gemini_api_key", "elsevier_api_key", "openalex_api_key"):
+                        cfg[k] = v
         except Exception:
             pass
-    return DEFAULT_CONFIG.copy()
+    try:
+        from .database import get_meta_value, is_postgres
+
+        if is_postgres():
+            raw = get_meta_value("config_json")
+            if raw:
+                for k, v in json.loads(raw).items():
+                    if v or k not in ("gemini_api_key", "elsevier_api_key", "openalex_api_key"):
+                        cfg[k] = v
+    except Exception:
+        pass
+    return cfg
 
 
 def save_config(updates: dict) -> dict:
@@ -36,4 +48,11 @@ def save_config(updates: dict) -> dict:
     cfg.update(updates)
     with open(CONFIG_FILE, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
+    try:
+        from .database import is_postgres, set_meta_value
+
+        if is_postgres():
+            set_meta_value("config_json", json.dumps(cfg))
+    except Exception:
+        pass
     return cfg

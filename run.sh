@@ -8,7 +8,7 @@ if [ ! -d ".venv" ]; then
     echo "[*] Creating virtual environment..."
     python3 -m venv .venv
     .venv/bin/pip install --upgrade pip
-    .venv/bin/pip install fastapi uvicorn requests httpx python-multipart openpyxl pydantic pypdf google-genai beautifulsoup4 pillow PyJWT
+    .venv/bin/pip install fastapi uvicorn requests httpx python-multipart openpyxl pydantic pypdf google-genai beautifulsoup4 pillow PyJWT "psycopg[binary]"
 fi
 
 echo "========================================================"

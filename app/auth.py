@@ -10,7 +10,7 @@ from fastapi import Depends, HTTPException, Query, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .config import BASE_DIR
-from .database import get_user_by_id
+from .database import create_user, get_meta_value, get_user_by_email, get_user_by_id, set_meta_value
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_DAYS = int(os.getenv("JWT_EXPIRE_DAYS", "7"))
@@ -28,12 +28,27 @@ def _get_jwt_secret() -> str:
         return env_secret
     if _CACHED_SECRET:
         return _CACHED_SECRET
+    try:
+        db_secret = get_meta_value("jwt_secret")
+        if db_secret:
+            _CACHED_SECRET = db_secret.strip()
+            return _CACHED_SECRET
+    except Exception:
+        pass
     if _SECRET_FILE.exists():
         stored = _SECRET_FILE.read_text(encoding="utf-8").strip()
         if stored:
             _CACHED_SECRET = stored
+            try:
+                set_meta_value("jwt_secret", _CACHED_SECRET)
+            except Exception:
+                pass
             return _CACHED_SECRET
     generated = secrets.token_urlsafe(48)
+    try:
+        set_meta_value("jwt_secret", generated)
+    except Exception:
+        pass
     _SECRET_FILE.write_text(generated, encoding="utf-8")
     try:
         os.chmod(_SECRET_FILE, 0o600)
@@ -41,6 +56,17 @@ def _get_jwt_secret() -> str:
         pass
     _CACHED_SECRET = generated
     return _CACHED_SECRET
+
+
+def seed_owner_account():
+    """Creates an optional persistent owner account from REFLOW_OWNER_EMAIL / REFLOW_OWNER_PASSWORD."""
+    email = os.getenv("REFLOW_OWNER_EMAIL", "").strip().lower()
+    password = os.getenv("REFLOW_OWNER_PASSWORD", "")
+    name = os.getenv("REFLOW_OWNER_NAME", "Owner").strip() or "Owner"
+    if not email or len(password) < 6:
+        return
+    if not get_user_by_email(email):
+        create_user(email=email, name=name, password_hash=hash_password(password))
 
 
 def hash_password(password: str) -> str:
