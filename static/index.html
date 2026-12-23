@@ -148,46 +148,71 @@
               </button>
             </form>
 
-            <!-- Toggle Filter Chips -->
-            <div class="flex flex-wrap items-center gap-1.5">
-              <label class="toggle-chip"><input type="checkbox" id="filter-scopus-only" onchange="applyDiscoverFilters()"><span>Scopus Active</span></label>
-              <label class="toggle-chip"><input type="checkbox" id="filter-oa-only" onchange="applyDiscoverFilters()"><span>Open Access</span></label>
-              <label class="toggle-chip"><input type="checkbox" id="filter-no-preprints" onchange="applyDiscoverFilters()"><span>No Preprints</span></label>
-              <label class="toggle-chip"><input type="checkbox" id="filter-core-only" checked onchange="applyDiscoverFilters()"><span>CWTS Core</span></label>
+            <!-- Filter Toggle Row -->
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  id="discover-filters-toggle-btn"
+                  onclick="toggleDiscoverFilters()"
+                  aria-expanded="false"
+                  aria-controls="discover-filters-panel"
+                  class="btn-pill-secondary !h-8 !px-3.5 !text-[12.5px]"
+                >
+                  <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5"></i>
+                  <span>Filters</span>
+                  <span id="discover-filters-badge" class="status-pill !h-[18px] !px-1.5 !text-[10.5px] tabular-nums">1</span>
+                </button>
+                <span id="discover-filters-summary" class="text-[12px] text-[#5c5c5c]">CWTS Core · Recommended</span>
+              </div>
+              <button type="button" id="discover-filters-reset-btn" onclick="resetDiscoverFilters()" class="hidden text-[12px] font-medium text-[#5c5c5c] hover:text-[#141314] underline underline-offset-4">
+                Reset
+              </button>
             </div>
 
-            <!-- Compact Select Controls -->
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-[#e8e8ea]">
-              <select id="filter-quartile" onchange="applyDiscoverFilters()" aria-label="Quartile" class="h-9 rounded-lg px-2.5 text-[12px] font-medium">
-                <option value="all">All quartiles</option>
-                <option value="Q1">Q1 / CORE A*</option>
-                <option value="Q1-Q2">Q1–Q2 / A*–A</option>
-                <option value="Q2">Q2 / CORE A</option>
-                <option value="Q3">Q3 / CORE B</option>
-                <option value="Q4">Q4 / CORE C</option>
-                <option value="ranked">Any ranked</option>
-              </select>
+            <!-- Collapsible Filters Panel (hidden by default) -->
+            <div id="discover-filters-panel" class="hidden rounded-xl border border-[#e8e8ea] bg-[#fcfcfd] p-3.5 space-y-3">
+              <!-- Toggle Filter Chips -->
+              <div class="flex flex-wrap items-center gap-1.5">
+                <label class="toggle-chip"><input type="checkbox" id="filter-scopus-only" onchange="applyDiscoverFilters()"><span>Scopus Active</span></label>
+                <label class="toggle-chip"><input type="checkbox" id="filter-oa-only" onchange="applyDiscoverFilters()"><span>Open Access</span></label>
+                <label class="toggle-chip"><input type="checkbox" id="filter-no-preprints" onchange="applyDiscoverFilters()"><span>No Preprints</span></label>
+                <label class="toggle-chip"><input type="checkbox" id="filter-core-only" checked onchange="applyDiscoverFilters()"><span>CWTS Core</span></label>
+              </div>
 
-              <select id="filter-sort" onchange="applyDiscoverFilters()" aria-label="Sort by" class="h-9 rounded-lg px-2.5 text-[12px] font-medium">
-                <option value="recommended" selected>Recommended</option>
-                <option value="relevance">Relevance</option>
-                <option value="quality">Quality Score</option>
-                <option value="citations">Most Cited</option>
-                <option value="fwci">FWCI</option>
-                <option value="newest">Newest</option>
-              </select>
+              <!-- Compact Select Controls -->
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-[#e8e8ea]">
+                <select id="filter-quartile" onchange="applyDiscoverFilters()" aria-label="Quartile" class="h-9 rounded-lg px-2.5 text-[12px] font-medium">
+                  <option value="all">All quartiles</option>
+                  <option value="Q1">Q1 / CORE A*</option>
+                  <option value="Q1-Q2">Q1–Q2 / A*–A</option>
+                  <option value="Q2">Q2 / CORE A</option>
+                  <option value="Q3">Q3 / CORE B</option>
+                  <option value="Q4">Q4 / CORE C</option>
+                  <option value="ranked">Any ranked</option>
+                </select>
 
-              <select id="filter-provider" onchange="applyDiscoverFilters()" aria-label="Provider" class="h-9 rounded-lg px-2.5 text-[12px] font-medium">
-                <option value="auto">Auto (OpenAlex)</option>
-                <option value="openalex">OpenAlex</option>
-                <option value="crossref">Crossref</option>
-                <option value="arxiv">arXiv</option>
-              </select>
+                <select id="filter-sort" onchange="applyDiscoverFilters()" aria-label="Sort by" class="h-9 rounded-lg px-2.5 text-[12px] font-medium">
+                  <option value="recommended" selected>Recommended</option>
+                  <option value="relevance">Relevance</option>
+                  <option value="quality">Quality Score</option>
+                  <option value="citations">Most Cited</option>
+                  <option value="fwci">FWCI</option>
+                  <option value="newest">Newest</option>
+                </select>
 
-              <div class="inline-flex items-center gap-1 h-9 px-2 rounded-lg border border-[#dddddd] bg-[#fcfcfd] text-[12px]">
-                <input type="number" id="filter-year-from" placeholder="From" min="1900" max="2026" class="filter-year-input w-full text-[#141314]">
-                <span class="text-[#a0a0a8]">–</span>
-                <input type="number" id="filter-year-to" placeholder="To" min="1900" max="2026" class="filter-year-input w-full text-[#141314]">
+                <select id="filter-provider" onchange="applyDiscoverFilters()" aria-label="Provider" class="h-9 rounded-lg px-2.5 text-[12px] font-medium">
+                  <option value="auto">Auto (OpenAlex)</option>
+                  <option value="openalex">OpenAlex</option>
+                  <option value="crossref">Crossref</option>
+                  <option value="arxiv">arXiv</option>
+                </select>
+
+                <div class="inline-flex items-center gap-1 h-9 px-2 rounded-lg border border-[#dddddd] bg-[#fcfcfd] text-[12px]">
+                  <input type="number" id="filter-year-from" onchange="applyDiscoverFilters()" placeholder="From" min="1900" max="2026" class="filter-year-input w-full text-[#141314]">
+                  <span class="text-[#a0a0a8]">–</span>
+                  <input type="number" id="filter-year-to" onchange="applyDiscoverFilters()" placeholder="To" min="1900" max="2026" class="filter-year-input w-full text-[#141314]">
+                </div>
               </div>
             </div>
 
@@ -759,7 +784,7 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=13"></script>
+  <script src="/js/app.js?v=14"></script>
   <script>lucide.createIcons();</script>
 </body>
 </html>

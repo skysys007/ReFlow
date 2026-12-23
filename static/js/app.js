@@ -182,6 +182,7 @@ async function authFetch(url, options = {}) {
 
 document.addEventListener('DOMContentLoaded', async () => {
   syncThemeUI();
+  updateFilterBadge();
   loadStoredAuth();
   renderAuthControls();
   setupDropZone();
@@ -350,7 +351,73 @@ function handleSearchSubmit(e) {
   executePaperSearch();
 }
 
+function toggleDiscoverFilters() {
+  const panel = document.getElementById('discover-filters-panel');
+  const btn = document.getElementById('discover-filters-toggle-btn');
+  if (!panel || !btn) return;
+  const open = panel.classList.toggle('hidden') === false;
+  btn.setAttribute('aria-expanded', String(open));
+}
+
+function updateFilterBadge() {
+  const scopus = document.getElementById('filter-scopus-only')?.checked;
+  const oa = document.getElementById('filter-oa-only')?.checked;
+  const noPre = document.getElementById('filter-no-preprints')?.checked;
+  const core = document.getElementById('filter-core-only')?.checked;
+  const quartile = document.getElementById('filter-quartile')?.value || 'all';
+  const sortEl = document.getElementById('filter-sort');
+  const sortVal = sortEl?.value || 'recommended';
+  const provider = document.getElementById('filter-provider')?.value || 'auto';
+  const yFrom = document.getElementById('filter-year-from')?.value.trim() || '';
+  const yTo = document.getElementById('filter-year-to')?.value.trim() || '';
+
+  let count = 0;
+  const labels = [];
+  if (core) { count++; labels.push('CWTS Core'); }
+  if (scopus) { count++; labels.push('Scopus Active'); }
+  if (oa) { count++; labels.push('Open Access'); }
+  if (noPre) { count++; labels.push('No Preprints'); }
+  if (quartile !== 'all') { count++; labels.push(quartile); }
+  if (provider !== 'auto') { count++; labels.push(provider.toUpperCase()); }
+  if (yFrom || yTo) { count++; labels.push(`${yFrom || '…'}–${yTo || '…'}`); }
+  if (sortVal !== 'recommended') count++;
+
+  const sortText = sortEl?.options[sortEl.selectedIndex]?.text || 'Recommended';
+  labels.push(sortText);
+
+  const badge = document.getElementById('discover-filters-badge');
+  if (badge) {
+    badge.textContent = count;
+    badge.classList.toggle('hidden', count === 0);
+  }
+  const summary = document.getElementById('discover-filters-summary');
+  if (summary) summary.textContent = labels.join(' · ');
+
+  const isCustom = scopus || oa || noPre || !core || quartile !== 'all' || sortVal !== 'recommended' || provider !== 'auto' || yFrom || yTo;
+  const resetBtn = document.getElementById('discover-filters-reset-btn');
+  if (resetBtn) resetBtn.classList.toggle('hidden', !isCustom);
+}
+
+function resetDiscoverFilters() {
+  document.getElementById('filter-scopus-only').checked = false;
+  document.getElementById('filter-oa-only').checked = false;
+  document.getElementById('filter-no-preprints').checked = false;
+  document.getElementById('filter-core-only').checked = true;
+  document.getElementById('filter-quartile').value = 'all';
+  document.getElementById('filter-sort').value = 'recommended';
+  document.getElementById('filter-provider').value = 'auto';
+  document.getElementById('filter-year-from').value = '';
+  document.getElementById('filter-year-to').value = '';
+  updateFilterBadge();
+  const q = document.getElementById('discover-query-input').value.trim();
+  if (q) {
+    discoverState.page = 1;
+    executePaperSearch();
+  }
+}
+
 function applyDiscoverFilters() {
+  updateFilterBadge();
   const q = document.getElementById('discover-query-input').value.trim();
   if (!q) return;
   discoverState.page = 1;
