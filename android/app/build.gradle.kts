@@ -11,8 +11,8 @@ android {
         applicationId = "com.skysys.reflow"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.0.3"
 
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://reflow-vm36.onrender.com/\"")
     }
