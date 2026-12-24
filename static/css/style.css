@@ -319,7 +319,7 @@ h1, h2, h3, h4, .font-display {
 }
 
 .app-header-inner {
-  max-width: 1248px;
+  max-width: 1360px;
   margin: 0 auto;
   padding: 0 24px;
   height: 76px;
@@ -482,7 +482,7 @@ h1, h2, h3, h4, .font-display {
   border: 0 !important;
   box-shadow: none !important;
   background: transparent !important;
-  padding: 8px 4px !important;
+  padding: 8px 4px;
   font-size: 14.5px;
   color: var(--text);
 }

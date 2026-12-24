@@ -31,7 +31,7 @@
   </script>
   <script src="https://unpkg.com/lucide@latest"></script>
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-  <link rel="stylesheet" href="/css/style.css?v=11">
+  <link rel="stylesheet" href="/css/style.css?v=13">
 </head>
 <body class="flex flex-col bg-[#fcfcfd] text-[#141314]">
 
@@ -82,7 +82,7 @@
   </header>
 
   <!-- Main Workspace -->
-  <main class="flex-1 w-full max-w-[1248px] mx-auto px-6 py-12 md:py-16">
+  <main class="flex-1 w-full max-w-[1360px] mx-auto px-6 py-12 md:py-16">
 
     <!-- ============================================================ -->
     <!-- TAB 1: FIND, ORGANIZE & REVIEW PAPERS                        -->
@@ -90,7 +90,7 @@
     <section id="tab-discover" class="space-y-12">
 
       <!-- Editorial Split Opening matching landing.html Hero proportions -->
-      <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] gap-10 lg:gap-14 items-start">
+      <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)] gap-10 lg:gap-12 items-stretch">
         <div class="space-y-6">
           <h1 class="font-display text-[48px] sm:text-[60px] font-medium text-[#141314] leading-[1.02] tracking-[-0.032em]">
             Find, organize &amp;<br />review papers
@@ -121,51 +121,51 @@
         </div>
 
         <!-- Framed Command Search Panel (matches landing.html hero browser frame!) -->
-        <div class="framed-panel shadow-[0_20px_50px_-28px_rgba(20,19,20,0.14)]">
-          <div class="h-9 bg-[#f4f3f4] border-b border-[#e8e8ea] px-3.5 flex items-center justify-between">
-            <div class="flex items-center gap-1.5" aria-hidden="true">
-              <span class="w-2 h-2 rounded-full bg-[#a8a8af]"></span>
-              <span class="w-2 h-2 rounded-full bg-[#cfcfd4]"></span>
-              <span class="w-2 h-2 rounded-full bg-[#cfcfd4]"></span>
+        <div class="framed-panel flex flex-col min-h-[348px] shadow-[0_20px_50px_-28px_rgba(20,19,20,0.14)]">
+          <div class="h-12 bg-[#f4f3f4] border-b border-[#e8e8ea] px-5 flex items-center justify-between shrink-0">
+            <div class="flex items-center gap-2" aria-hidden="true">
+              <span class="w-2.5 h-2.5 rounded-full bg-[#a8a8af]"></span>
+              <span class="w-2.5 h-2.5 rounded-full bg-[#cfcfd4]"></span>
+              <span class="w-2.5 h-2.5 rounded-full bg-[#cfcfd4]"></span>
             </div>
-            <span class="hidden sm:inline text-[11px] text-[#5c5c5c] bg-[#fcfcfd] border border-[#e8e8ea] rounded-full px-3 py-0.5">Find Papers</span>
-            <span id="rankings-meta-pill" class="status-pill !h-[20px] !text-[10.5px] !px-2">
+            <span class="hidden sm:inline text-[12px] text-[#5c5c5c] bg-[#fcfcfd] border border-[#e8e8ea] rounded-full px-4 py-0.5">Find Papers</span>
+            <span id="rankings-meta-pill" class="status-pill !h-[24px] !text-[11.5px] !px-3">
               <span class="dot"></span><span>Index ready</span>
             </span>
           </div>
 
-          <div class="p-5 bg-[#fafafb] space-y-4">
-            <form onsubmit="handleSearchSubmit(event)" class="search-strip">
-              <i data-lucide="search" class="w-4 h-4 text-[#5c5c5c] shrink-0 hidden sm:block"></i>
+          <div class="flex-1 flex flex-col justify-center p-7 sm:p-9 bg-[#fafafb] space-y-6">
+            <form onsubmit="handleSearchSubmit(event)" class="search-strip sm:!p-3 sm:!pl-5">
+              <i data-lucide="search" class="w-5 h-5 text-[#5c5c5c] shrink-0 hidden sm:block"></i>
               <input
                 type="text"
                 id="discover-query-input"
-                class="search-bare"
+                class="search-bare !text-[15.5px] !py-3.5"
                 placeholder="Topic, title, author, or DOI (e.g. 10.1038/s41586-020-2649-2)"
               >
-              <button type="submit" id="discover-search-btn" class="btn-pill-primary !h-9 !px-5 !text-[13px] shrink-0">
+              <button type="submit" id="discover-search-btn" class="btn-pill-primary !h-12 !px-7 !text-[14px] shrink-0">
                 Search Papers
               </button>
             </form>
 
             <!-- Filter Toggle Row -->
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex flex-wrap items-center gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2.5">
+              <div class="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
                   id="discover-filters-toggle-btn"
                   onclick="toggleDiscoverFilters()"
                   aria-expanded="false"
                   aria-controls="discover-filters-panel"
-                  class="btn-pill-secondary !h-8 !px-3.5 !text-[12.5px]"
+                  class="btn-pill-secondary !h-9 !px-4 !text-[13.5px]"
                 >
                   <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5"></i>
                   <span>Filters</span>
-                  <span id="discover-filters-badge" class="status-pill !h-[18px] !px-1.5 !text-[10.5px] tabular-nums">1</span>
+                  <span id="discover-filters-badge" class="status-pill !h-[19px] !px-1.5 !text-[11px] tabular-nums">1</span>
                 </button>
-                <span id="discover-filters-summary" class="text-[12px] text-[#5c5c5c]">CWTS Core · Recommended</span>
+                <span id="discover-filters-summary" class="text-[13.5px] text-[#5c5c5c]">CWTS Core · Recommended</span>
               </div>
-              <button type="button" id="discover-filters-reset-btn" onclick="resetDiscoverFilters()" class="hidden text-[12px] font-medium text-[#5c5c5c] hover:text-[#141314] underline underline-offset-4">
+              <button type="button" id="discover-filters-reset-btn" onclick="resetDiscoverFilters()" class="hidden text-[13.5px] font-medium text-[#5c5c5c] hover:text-[#141314] underline underline-offset-4">
                 Reset
               </button>
             </div>
@@ -217,7 +217,7 @@
             </div>
 
             <!-- Quiet Example Queries -->
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-[#5c5c5c] pt-1">
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13.5px] text-[#5c5c5c] pt-1">
               <span>Try:</span>
               <button type="button" onclick="runQuickQuery('large language models reasoning')" class="text-[#454545] hover:text-[#141314] underline decoration-[#d6d6dc] underline-offset-4 hover:decoration-[#141314]">LLM reasoning</button>
               <button type="button" onclick="runQuickQuery('federated learning healthcare privacy')" class="text-[#454545] hover:text-[#141314] underline decoration-[#d6d6dc] underline-offset-4 hover:decoration-[#141314]">federated learning</button>
@@ -417,8 +417,8 @@
       </div>
 
       <div id="settings-auth-notice" class="hidden inset-stage text-center py-10 space-y-3">
-        <p class="font-display text-lg font-medium text-[#141314]">Sign in to manage API settings</p>
-        <p class="text-[13.5px] text-[#5c5c5c] max-w-md mx-auto">Settings and personal API keys are protected with JWT authorization.</p>
+        <p class="font-display text-lg font-medium text-[#141314]">Sign in to manage your settings</p>
+        <p class="text-[13.5px] text-[#5c5c5c] max-w-md mx-auto">Your preferences and optional connected services are saved privately to your account.</p>
         <button type="button" onclick="openAuthModal('login')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
       </div>
 
@@ -667,8 +667,8 @@
       </div>
 
       <div id="settings-auth-notice" class="hidden inset-stage text-center py-10 space-y-3">
-        <p class="font-display text-lg font-medium text-[#141314]">Sign in to manage API settings</p>
-        <p class="text-[13.5px] text-[#5c5c5c] max-w-md mx-auto">Settings and personal API keys are protected with JWT authorization.</p>
+        <p class="font-display text-lg font-medium text-[#141314]">Sign in to manage your settings</p>
+        <p class="text-[13.5px] text-[#5c5c5c] max-w-md mx-auto">Your preferences and optional connected services are saved privately to your account.</p>
         <button type="button" onclick="openAuthModal('login')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
       </div>
 
@@ -718,7 +718,7 @@
 
   <!-- Footer — exact match to landing.html tone -->
   <footer class="app-footer">
-    <div class="max-w-[1248px] mx-auto px-6 flex flex-wrap items-center justify-between gap-4 text-[13px] text-[#5c5c5c]">
+    <div class="max-w-[1360px] mx-auto px-6 flex flex-wrap items-center justify-between gap-4 text-[13px] text-[#5c5c5c]">
       <div class="flex flex-wrap items-center gap-3">
         <a href="/landing.html" class="font-display font-medium text-[#141314]">ReFlow</a>
         <span>·</span>
@@ -784,7 +784,7 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=14"></script>
+  <script src="/js/app.js?v=15"></script>
   <script>lucide.createIcons();</script>
 </body>
 </html>

@@ -1502,7 +1502,7 @@ function renderLiteratureTable(papers) {
       homeSaved.innerHTML = `
         <div class="text-center py-8 px-4 space-y-2.5">
           <p class="text-[13.5px] font-medium text-[#141314]">Sign in to sync your review matrix</p>
-          <p class="text-[12.5px] text-[#5c5c5c]">Your saved papers and exports are private to your account via JWT authorization.</p>
+          <p class="text-[12.5px] text-[#5c5c5c]">Your saved papers and exports are kept private to your account.</p>
           <button type="button" onclick="openAuthModal('login')" class="btn-pill-primary h-8 px-4 text-xs mt-1">Sign in / Create account</button>
         </div>
       `;
