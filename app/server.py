@@ -1,9 +1,10 @@
+from contextlib import asynccontextmanager
 import re
 from typing import Any, Dict, Optional
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -33,16 +34,42 @@ from .database import (
     get_paper,
     get_papers,
     get_user_by_email,
+    get_user_workspace_usage,
+    init_db,
     update_group,
     update_paper,
+    update_user_plan,
 )
-
-seed_owner_account()
+from .directory import (
+    get_directory_catalog,
+    render_category_page_html,
+    render_collection_page_html,
+    render_directory_home_html,
+    render_paper_detail_html,
+    render_sitemap_xml,
+    search_public_directory,
+)
 from .evaluator import evaluate_journal, evaluate_paper_quality
 from .extractor import extract_paper_info, extract_sections_from_abstract
 from .rankings import get_rankings_overview, lookup_sjr_venue, search_venues
 
-app = FastAPI(title="ReFlow - Research Paper Discovery, Quality Rankings & Literature Review")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    seed_owner_account()
+    yield
+
+
+app = FastAPI(
+    title="ReFlow - Research Paper Discovery, Quality Rankings & Literature Review",
+    lifespan=lifespan,
+)
+
+
+@app.get("/api/health")
+def health_check():
+    return {"status": "ok"}
 
 app.add_middleware(
     CORSMiddleware,
@@ -135,6 +162,44 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class PlanUpdateRequest(BaseModel):
+    plan: str
+
+
+class ComparePapersRequest(BaseModel):
+    paper_ids: list[int]
+
+
+WORKSPACE_PLANS = {
+    "free": {
+        "id": "free",
+        "name": "Free Workspace",
+        "max_projects": 5,
+        "max_papers": 50,
+        "features": [
+            "Unlimited public directory & search",
+            "Up to 5 personal research projects",
+            "Up to 50 literature review matrix papers",
+            "Structured extraction & CSV/Excel/Markdown export",
+            "Side-by-side paper comparison",
+        ],
+    },
+    "pro": {
+        "id": "pro",
+        "name": "Pro Research Workspace",
+        "max_projects": None,
+        "max_papers": None,
+        "features": [
+            "Everything in Free Workspace",
+            "Unlimited personal research projects",
+            "Unlimited literature review matrix papers",
+            "Priority AI extraction & full-text provenance",
+            "Full side-by-side paper comparison & collection sync",
+        ],
+    },
+}
+
+
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -167,6 +232,7 @@ def login_user(req: LoginRequest):
         "id": user_row["id"],
         "email": user_row["email"],
         "name": user_row["name"],
+        "plan": user_row.get("plan") or "free",
         "created_at": user_row["created_at"],
     }
     token = create_access_token(user)
@@ -578,6 +644,18 @@ def create_review_group(data: GroupCreateRequest, user: dict = Depends(get_curre
     desc = (data.description or "").strip()
     if len(desc) > 240:
         raise HTTPException(status_code=400, detail="Description must be 240 characters or fewer.")
+
+    plan_id = user.get("plan") or "free"
+    plan_cfg = WORKSPACE_PLANS.get(plan_id, WORKSPACE_PLANS["free"])
+    max_projects = plan_cfg.get("max_projects")
+    if max_projects is not None:
+        usage = get_user_workspace_usage(user["id"])
+        if usage["projects_used"] >= max_projects:
+            raise HTTPException(
+                status_code=402,
+                detail=f"Free workspace limit reached ({max_projects} personal research projects). Upgrade to Pro for unlimited projects.",
+            )
+
     try:
         group = create_group(user_id=user["id"], name=name, description=desc)
     except ValueError as err:
@@ -637,11 +715,86 @@ def list_papers(
 
 @app.post("/api/papers")
 def create_paper(data: PaperCreateRequest, user: dict = Depends(get_current_user)):
+    plan_id = user.get("plan") or "free"
+    plan_cfg = WORKSPACE_PLANS.get(plan_id, WORKSPACE_PLANS["free"])
+    max_papers = plan_cfg.get("max_papers")
+    if max_papers is not None:
+        usage = get_user_workspace_usage(user["id"])
+        if usage["papers_used"] >= max_papers:
+            raise HTTPException(
+                status_code=402,
+                detail=f"Free workspace limit reached ({max_papers} saved papers). Upgrade to Pro for unlimited matrix papers.",
+            )
+
     try:
         paper_id = add_paper(data.model_dump(), user_id=user["id"])
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
     return {"success": True, "paper_id": paper_id, "message": "Paper approved and added to literature review table!"}
+
+
+@app.post("/api/papers/compare")
+def compare_papers(req: ComparePapersRequest, user: dict = Depends(get_current_user)):
+    unique_ids = []
+    for pid in req.paper_ids:
+        if pid not in unique_ids:
+            unique_ids.append(pid)
+    if len(unique_ids) < 2 or len(unique_ids) > 4:
+        raise HTTPException(status_code=400, detail="Select 2 to 4 papers to compare side by side.")
+
+    compared = []
+    for pid in unique_ids:
+        paper = get_paper(pid, user_id=user["id"])
+        if not paper:
+            raise HTTPException(status_code=404, detail=f"Paper {pid} not found in your workspace.")
+        eval_rep = paper.get("evaluation_report") if isinstance(paper.get("evaluation_report"), dict) else {}
+        ext_det = eval_rep.get("extraction_details") if isinstance(eval_rep, dict) else None
+        compared.append({
+            "id": paper["id"],
+            "title": paper.get("title", ""),
+            "author": paper.get("author", ""),
+            "journal": paper.get("journal", ""),
+            "year": paper.get("year", ""),
+            "doi": paper.get("doi", ""),
+            "group_name": paper.get("group_name") or "Ungrouped",
+            "scimago_quartile": paper.get("scimago_quartile") or "Unranked",
+            "credibility_score": paper.get("credibility_score") or "",
+            "methodology": paper.get("methodology") or "",
+            "result": paper.get("result") or "",
+            "limitations": paper.get("limitations") or "",
+            "relevance": paper.get("relevance") or "",
+            "methodology_details": (ext_det or {}).get("methodology_details") if isinstance(ext_det, dict) else None,
+        })
+    return {"success": True, "papers": compared}
+
+
+@app.get("/api/workspace/plan")
+def get_workspace_plan(user: dict = Depends(get_current_user)):
+    plan_id = user.get("plan") or "free"
+    plan_cfg = WORKSPACE_PLANS.get(plan_id, WORKSPACE_PLANS["free"])
+    usage = get_user_workspace_usage(user["id"])
+    return {
+        "success": True,
+        "plan": plan_cfg,
+        "usage": usage,
+        "available_plans": list(WORKSPACE_PLANS.values()),
+    }
+
+
+@app.post("/api/workspace/plan")
+def set_workspace_plan(req: PlanUpdateRequest, user: dict = Depends(get_current_user)):
+    target = (req.plan or "").strip().lower()
+    if target not in WORKSPACE_PLANS:
+        raise HTTPException(status_code=400, detail="Invalid plan. Choose 'free' or 'pro'.")
+    updated_user = update_user_plan(user["id"], target)
+    plan_cfg = WORKSPACE_PLANS[target]
+    usage = get_user_workspace_usage(user["id"])
+    return {
+        "success": True,
+        "user": updated_user,
+        "plan": plan_cfg,
+        "usage": usage,
+    }
 
 
 @app.get("/api/papers/{paper_id}")
@@ -739,6 +892,66 @@ def update_settings(data: SettingsRequest, user: dict = Depends(get_current_user
         updates["openalex_api_key"] = data.openalex_api_key.strip()
     save_config(updates)
     return {"success": True, "message": "Settings updated successfully"}
+
+
+@app.get("/api/directory/catalog")
+def directory_catalog():
+    return {"success": True, **get_directory_catalog()}
+
+
+@app.get("/api/directory/search")
+def directory_search(q: str = Query(""), per_page: int = Query(12, ge=1, le=25)):
+    return {"success": True, **search_public_directory(query=q, per_page=per_page)}
+
+
+@app.get("/directory", response_class=HTMLResponse)
+def directory_home(request: Request, q: str = Query("")):
+    return HTMLResponse(render_directory_home_html(str(request.base_url), query=q))
+
+
+@app.get("/directory/category/{slug}", response_class=HTMLResponse)
+def directory_category(slug: str, request: Request):
+    page = render_category_page_html(slug, str(request.base_url))
+    if page is None:
+        raise HTTPException(status_code=404, detail="Research category not found")
+    return HTMLResponse(page)
+
+
+@app.get("/directory/collection/{slug}", response_class=HTMLResponse)
+def directory_collection(slug: str, request: Request):
+    page = render_collection_page_html(slug, str(request.base_url))
+    if page is None:
+        raise HTTPException(status_code=404, detail="Curated collection not found")
+    return HTMLResponse(page)
+
+
+@app.get("/directory/paper/{slug}", response_class=HTMLResponse)
+def directory_paper_by_slug(slug: str, request: Request):
+    page = render_paper_detail_html(str(request.base_url), slug=slug)
+    if page is None:
+        raise HTTPException(status_code=404, detail="Paper not found in directory")
+    return HTMLResponse(page)
+
+
+@app.get("/directory/paper", response_class=HTMLResponse)
+def directory_paper_by_doi(request: Request, doi: str = Query(...)):
+    page = render_paper_detail_html(str(request.base_url), doi=doi)
+    if page is None:
+        raise HTTPException(status_code=404, detail="Paper metadata not found")
+    return HTMLResponse(page)
+
+
+@app.get("/sitemap.xml")
+def sitemap_xml(request: Request):
+    xml = render_sitemap_xml(str(request.base_url))
+    return Response(content=xml, media_type="application/xml")
+
+
+@app.get("/robots.txt")
+def robots_txt(request: Request):
+    base = str(request.base_url).rstrip("/")
+    txt = f"User-agent: *\nAllow: /\nAllow: /directory\nDisallow: /api/\nSitemap: {base}/sitemap.xml\n"
+    return PlainTextResponse(txt, media_type="text/plain")
 
 
 # Serve frontend static files

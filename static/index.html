@@ -29,8 +29,7 @@
       }
     }
   </script>
-  <script src="https://unpkg.com/lucide@latest"></script>
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="https://unpkg.com/lucide@latest" defer></script>
   <link rel="stylesheet" href="/css/style.css?v=14">
 </head>
 <body class="flex flex-col bg-[#fcfcfd] text-[#141314]">
@@ -65,7 +64,8 @@
       </nav>
 
       <div class="flex items-center gap-2 shrink-0">
-        <a href="/landing.html" class="btn-pill-secondary !h-9 !px-4 !text-[13px] hidden md:inline-flex">Overview</a>
+        <a href="/directory" class="btn-pill-secondary !h-9 !px-4 !text-[13px] hidden md:inline-flex">Directory</a>
+        <a href="/landing.html" class="btn-pill-secondary !h-9 !px-4 !text-[13px] hidden lg:inline-flex">Overview</a>
         <div id="auth-header-controls" class="flex items-center gap-2">
           <button id="header-signin-btn" type="button" onclick="openAuthModal('login')" class="btn-pill-secondary !h-9 !px-4 !text-[12.5px]">Sign in</button>
         </div>
@@ -417,13 +417,13 @@
         </p>
       </div>
 
-      <div id="settings-auth-notice" class="hidden inset-stage text-center py-10 space-y-3">
-        <p class="font-display text-lg font-medium text-[#141314]">Sign in to manage your settings</p>
-        <p class="text-[13.5px] text-[#5c5c5c] max-w-md mx-auto">Your preferences and optional connected services are saved privately to your account.</p>
-        <button type="button" onclick="openAuthModal('login')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
+      <div id="evaluator-auth-notice" class="hidden inset-stage text-center py-10 space-y-3">
+        <p class="font-display text-lg font-medium text-[#141314]">Sign in to upload and evaluate research papers.</p>
+        <p class="text-[13.5px] text-[#5c5c5c] max-w-md mx-auto">Sign in to evaluate PDFs, screenshots, DOIs, or abstracts and save verified rows to your literature review.</p>
+        <button type="button" onclick="openAuthModal('login', 'Sign in to upload and evaluate research papers.')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
       </div>
 
-      <div id="settings-panel-wrap" class="inset-stage">
+      <div id="evaluator-panel-wrap" class="inset-stage">
         <div class="framed-panel max-w-4xl">
           <div class="framed-head">
             <span>Evaluate Input</span>
@@ -593,6 +593,7 @@
               <span class="text-[11px] text-[#5c5c5c]">Only explicitly stated items shown · measured outcomes kept in Results</span>
             </div>
             <div id="extraction-slots-grid" class="grid grid-cols-1 md:grid-cols-2 gap-2.5"></div>
+            <div id="extraction-limitations-status" class="hidden rounded-lg bg-[#fcfcfd] border border-[#e8e8ea] px-3 py-2.5 space-y-1.5"></div>
             <details id="extraction-evidence-details" class="hidden pt-2 border-t border-[#e8e8ea]">
               <summary class="cursor-pointer font-medium text-[#141314] hover:underline select-none" id="extraction-evidence-summary">Supporting source passages</summary>
               <div id="extraction-evidence-list" class="mt-2.5 space-y-2 max-h-64 overflow-y-auto pr-1"></div>
@@ -635,6 +636,7 @@
           <p class="text-[16px] text-[#454545]">Structured synthesis matrix organized by research topic groups, synced live to CSV and Excel.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <button id="compare-selected-btn" onclick="openCompareSelectedModal()" disabled class="btn-pill-secondary !h-9 !px-4 !text-xs disabled:opacity-40">Compare (0)</button>
           <button onclick="exportData('xlsx')" class="btn-pill-secondary !h-9 !px-4 !text-xs">Excel</button>
           <button onclick="exportData('csv')" class="btn-pill-secondary !h-9 !px-4 !text-xs">CSV</button>
           <button onclick="exportData('markdown')" class="btn-pill-secondary !h-9 !px-4 !text-xs">Markdown</button>
@@ -643,19 +645,21 @@
       </div>
 
       <div class="inset-stage space-y-4">
-        <!-- Research Topic Groups Bar -->
+        <!-- Research Topic Groups / Personal Projects Bar -->
         <div id="review-groups-section" class="framed-panel p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
-              <span class="text-[12px] font-medium text-[#141314]">Research topic groups</span>
+              <span class="text-[12px] font-medium text-[#141314]">Personal research projects</span>
+              <span id="workspace-plan-badge" class="hidden neutral-pill !h-[20px] !px-2 !text-[10.5px]"></span>
               <span id="active-group-description" class="text-[12px] text-[#5c5c5c] truncate"></span>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" id="workspace-upgrade-btn" onclick="toggleWorkspacePlan()" class="hidden btn-pill-secondary !h-7 !px-3 !text-[11.5px]">Upgrade to Pro</button>
               <button type="button" id="edit-active-group-btn" onclick="editActiveGroup()" class="hidden btn-pill-secondary !h-7 !px-3 !text-[11.5px]">Rename</button>
               <button type="button" id="delete-active-group-btn" onclick="deleteActiveGroup()" class="hidden btn-pill-secondary !h-7 !px-3 !text-[11.5px] !text-[#991b1b] hover:!border-[#f3c8c8]">Delete</button>
               <button type="button" id="new-group-btn" onclick="openGroupModal()" class="btn-pill-secondary !h-7 !px-3 !text-[11.5px]">
                 <i data-lucide="folder-plus" class="w-3.5 h-3.5"></i>
-                <span>New group</span>
+                <span>New project</span>
               </button>
             </div>
           </div>
@@ -667,7 +671,7 @@
             <i data-lucide="search" class="w-4 h-4 text-[#5c5c5c] absolute left-3.5 top-1/2 -translate-y-1/2"></i>
             <input type="text" id="table-search-input" oninput="filterTable()" class="w-full h-9 rounded-full pl-10 pr-4 text-[13px]" placeholder="Filter saved papers...">
           </div>
-          <span class="status-pill"><span class="dot"></span>Auto-synced</span>
+          <span id="review-sync-pill" class="neutral-pill">Not signed in</span>
         </div>
 
         <div class="framed-panel">
@@ -675,6 +679,7 @@
             <table class="w-full text-left text-[12.5px] border-collapse tabular-nums">
               <thead class="sticky top-0 bg-[#fafafb] z-20 border-b border-[#e8e8ea] text-[#5c5c5c] font-medium">
                 <tr>
+                  <th class="py-3 px-2.5 w-9 text-center"><input type="checkbox" id="compare-select-all" onchange="toggleSelectAllCompare(this.checked)" aria-label="Select papers to compare"></th>
                   <th class="py-3 px-3.5 w-10 text-center">#</th>
                   <th class="py-3 px-3.5 min-w-[230px]">Title</th>
                   <th class="py-3 px-3.5 min-w-[155px]">Topic Group</th>
@@ -694,7 +699,7 @@
           </div>
           <div class="framed-foot">
             <span id="table-row-count" class="tabular-nums">0 papers · structured columns</span>
-            <span id="last-sync-time" class="tabular-nums">CSV · XLSX · Markdown</span>
+            <span id="last-sync-time" class="tabular-nums">Sign in to sync · CSV · XLSX · Markdown</span>
           </div>
         </div>
       </div>
@@ -716,7 +721,7 @@
       <div id="settings-auth-notice" class="hidden inset-stage text-center py-10 space-y-3">
         <p class="font-display text-lg font-medium text-[#141314]">Sign in to manage your settings</p>
         <p class="text-[13.5px] text-[#5c5c5c] max-w-md mx-auto">Your preferences and optional connected services are saved privately to your account.</p>
-        <button type="button" onclick="openAuthModal('login')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
+        <button type="button" onclick="openAuthModal('login', 'Sign in to manage your API keys and export settings.')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
       </div>
 
       <div id="settings-panel-wrap" class="inset-stage">
@@ -864,7 +869,7 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=18"></script>
-  <script>lucide.createIcons();</script>
+  <script src="/js/app.js?v=21"></script>
+  <script>document.addEventListener('DOMContentLoaded', () => { if (window.lucide) lucide.createIcons(); });</script>
 </body>
 </html>

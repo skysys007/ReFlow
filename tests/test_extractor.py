@@ -216,14 +216,136 @@ class ExtractionPipelineTests(unittest.TestCase):
         self.assertNotIn("0.98", res["methodology"])
         self.assertIn("96.5%", res["result"])
         self.assertIn("0.98", res["result"])
-        self.assertEqual(res["limitations"], "No explicit limitations stated in the provided abstract.")
+        self.assertEqual(res["limitations"], "Not explicitly reported in the available source.")
         # Evidence item with measured outcome reclassified from methodology to result
         self.assertEqual(res["extraction_details"]["evidence"][0]["field"], "result")
+
+    def test_observed_doi_abstract_has_no_explicit_limitations_and_no_boilerplate(self):
+        mock_meta = {
+            "title": "Prediction of Personalised Hypertension Using Machine Learning in Indonesian Population",
+            "author": "Author A, Author B",
+            "journal": "Journal of Medical Systems",
+            "year": "2025",
+            "doi": "10.1007/s10916-025-02253-5",
+            "abstract": OBSERVED_HYPERTENSION_ABSTRACT,
+            "source_data": {},
+        }
+        with patch.object(ext_mod, "load_config", return_value={"gemini_api_key": ""}), \
+             patch.object(ext_mod, "search_openalex_work", return_value=mock_meta):
+            res = ext_mod.extract_paper_info(doi="10.1007/s10916-025-02253-5")
+
+        lim_details = res["extraction_details"]["limitations_details"]
+        self.assertEqual(res["limitations"], "Not explicitly reported in the available source.")
+        self.assertEqual(lim_details["status"], "none_reported")
+        self.assertIsNone(lim_details["author_reported"])
+        self.assertIsNone(lim_details["inferred_observations"])
+        self.assertNotIn("benchmark datasets", res["limitations"].lower())
+
+    def test_ambiguous_statements_prior_work_and_mitigations_not_treated_as_limitations(self):
+        ambiguous_abstract = (
+            "Background: Previous studies suffered from small sample sizes and limited generalizability. "
+            "This study investigates how missing data impacts predictive modeling. "
+            "Methods: To mitigate potential selection bias, we performed propensity score matching across 1,500 patient records. "
+            "Results: Propensity-matched models achieved an AUC of 0.81."
+        )
+        with patch.object(ext_mod, "load_config", return_value={"gemini_api_key": ""}):
+            out = ext_mod.extract_sections_from_abstract("Ambiguous Limitations Study", ambiguous_abstract)
+
+        lim_details = out["extraction_details"]["limitations_details"]
+        self.assertEqual(out["limitations"], "Not explicitly reported in the available source.")
+        self.assertEqual(lim_details["status"], "none_reported")
+        self.assertIsNone(lim_details["author_reported"])
+
+    def test_full_text_prioritizes_dedicated_limitations_discussion_and_conclusion(self):
+        fake_pages = [
+            {"page": 1, "text": "Introduction\nPrior studies suffered from small sample sizes."},
+            {"page": 2, "text": "Methods\nWe conducted a cohort study of 3,000 patients."},
+            {"page": 3, "text": "Discussion\nOur single-center design may limit generalizability to rural clinics."},
+            {"page": 4, "text": "Limitations\nA major strength of this study is prospective follow-up. However, residual confounding and lack of external validation remain key limitations of this study."},
+            {"page": 5, "text": "Conclusions\nFurther external validation is needed before clinical deployment."},
+        ]
+        with patch.object(ext_mod, "load_config", return_value={"gemini_api_key": ""}), \
+             patch.object(ext_mod, "extract_pdf_pages", return_value=fake_pages), \
+             patch.object(ext_mod, "search_openalex_work", return_value={}), \
+             patch.object(ext_mod, "search_crossref", return_value={}):
+            res = ext_mod.extract_paper_info(pdf_bytes=b"%PDF-1.4 dummy")
+
+        lim = res["limitations"]
+        lim_details = res["extraction_details"]["limitations_details"]
+        self.assertEqual(lim_details["status"], "author_reported")
+        self.assertIn("residual confounding", lim)
+        self.assertIn("single-center design", lim)
+        self.assertNotIn("A major strength", lim)
+        self.assertNotIn("Prior studies suffered", lim)
+        # Dedicated Limitations section (page 4) should appear before Discussion (page 3)
+        self.assertLess(lim.index("residual confounding"), lim.index("single-center design"))
+
+        lim_ev = [e for e in res["extraction_details"]["evidence"] if e["field"] == "limitations"]
+        self.assertTrue(any(e["section"] == "Limitations" and e["page"] == 4 and e["source_type"] == "author_reported" for e in lim_ev))
+        self.assertTrue(any(e["section"] == "Discussion" and e["page"] == 3 and e["source_type"] == "author_reported" for e in lim_ev))
+
+    def test_gemini_separates_author_reported_vs_inferred_and_blocks_boilerplate(self):
+        mock_meta = {
+            "title": "Clinical NLP Study",
+            "author": "Kim et al.",
+            "journal": "JAMIA",
+            "year": "2025",
+            "doi": "10.1000/jamia.2025.1",
+            "abstract": "We evaluated clinical notes from 500 patients. Limitations of this study include single-hospital data.",
+            "source_data": {},
+        }
+
+        def fake_gemini_both(text, image_bytes=None, mime_type="image/png", source_scope="abstract"):
+            return {
+                "title": "Clinical NLP Study",
+                "source_scope": "abstract",
+                "methodology": "Evaluated clinical notes from 500 patients.",
+                "result": "Extracted clinical entities.",
+                "author_reported_limitations": "Limitations of this study include single-hospital data.",
+                "inferred_limitations": "Reliance on a single-hospital sample of 500 patients may limit transferability across institutions.",
+                "evidence": [
+                    {"field": "limitations", "source_type": "author_reported", "quote": "Limitations of this study include single-hospital data.", "section": "Abstract", "page": None},
+                ],
+            }
+
+        with patch.object(ext_mod, "load_config", return_value={"gemini_api_key": "test-key"}), \
+             patch.object(ext_mod, "search_openalex_work", return_value=mock_meta), \
+             patch.object(ext_mod, "ai_extract_with_gemini", side_effect=fake_gemini_both):
+            res_both = ext_mod.extract_paper_info(doi="10.1000/jamia.2025.1")
+
+        lim_d = res_both["extraction_details"]["limitations_details"]
+        self.assertEqual(lim_d["status"], "author_and_inferred")
+        self.assertEqual(lim_d["author_reported"], "Limitations of this study include single-hospital data.")
+        self.assertIn("single-hospital sample", lim_d["inferred_observations"])
+        self.assertIn("AI-inferred observations:", res_both["limitations"])
+
+        # Boilerplate injected by AI must be blocked
+        def fake_gemini_boilerplate(text, image_bytes=None, mime_type="image/png", source_scope="abstract"):
+            return {
+                "title": "Sparse Clinical Study",
+                "source_scope": "abstract",
+                "methodology": "Evaluated clinical notes from 500 patients.",
+                "result": "Extracted clinical entities.",
+                "author_reported_limitations": "Evaluation scope constrained to tested benchmark datasets; requires domain generalization.",
+                "inferred_limitations": None,
+                "evidence": [],
+            }
+
+        meta_no_lim = {**mock_meta, "abstract": "We evaluated clinical notes from 500 patients."}
+        with patch.object(ext_mod, "load_config", return_value={"gemini_api_key": "test-key"}), \
+             patch.object(ext_mod, "search_openalex_work", return_value=meta_no_lim), \
+             patch.object(ext_mod, "ai_extract_with_gemini", side_effect=fake_gemini_boilerplate):
+            res_bp = ext_mod.extract_paper_info(doi="10.1000/jamia.2025.1")
+
+        self.assertEqual(res_bp["limitations"], "Not explicitly reported in the available source.")
+        self.assertEqual(res_bp["extraction_details"]["limitations_details"]["status"], "none_reported")
 
     def test_metadata_only_does_not_invent_methods_or_results(self):
         with patch.object(ext_mod, "load_config", return_value={"gemini_api_key": ""}):
             out = ext_mod.extract_sections_from_abstract("Sparse Paper Title", "")
         self.assertEqual(out["extraction_details"]["source_scope"], "metadata_only")
+        self.assertEqual(out["extraction_details"]["limitations_details"]["status"], "source_unavailable")
+        self.assertIn("Source text unavailable", out["limitations"])
         self.assertIn("No explicit methodology", out["methodology"])
         self.assertIn("No explicit empirical results", out["result"])
         self.assertIsNone(out["extraction_details"]["methodology_details"]["algorithms_or_methods"])

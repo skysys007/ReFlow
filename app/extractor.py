@@ -4,7 +4,6 @@ import re
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
-from pypdf import PdfReader
 
 from .academic_api import clean_doi, search_crossref, search_openalex_work
 from .config import load_config
@@ -15,6 +14,19 @@ class EvidenceItem(BaseModel):
     quote: str
     section: Optional[str] = None
     page: Optional[int] = None
+    source_type: Optional[Literal["author_reported", "inferred"]] = None
+
+
+class LimitationsDetails(BaseModel):
+    status: Literal[
+        "author_reported",
+        "author_and_inferred",
+        "inferred_only",
+        "none_reported",
+        "source_unavailable",
+    ] = "none_reported"
+    author_reported: Optional[str] = None
+    inferred_observations: Optional[str] = None
 
 
 class MethodologyDetails(BaseModel):
@@ -33,6 +45,7 @@ class StructuredExtraction(BaseModel):
     extraction_method: Literal["gemini", "heuristic", "hybrid"]
     page_count: Optional[int] = None
     methodology_details: MethodologyDetails = Field(default_factory=MethodologyDetails)
+    limitations_details: LimitationsDetails = Field(default_factory=LimitationsDetails)
     methodology: str = ""
     result: str = ""
     limitations: str = ""
@@ -75,12 +88,21 @@ _SECTION_HEADING_MAP = {
     "outcomes": "results",
     "limitation": "limitations",
     "limitations": "limitations",
+    "study limitations": "limitations",
+    "methodological limitations": "limitations",
     "strengths and limitations": "limitations",
+    "limitations and strengths": "limitations",
+    "limitations and future work": "limitations",
     "research limitations/implications": "limitations",
+    "threats to validity": "limitations",
     "discussion": "discussion",
+    "discussion and limitations": "discussion",
+    "discussion and conclusions": "discussion",
     "interpretation": "discussion",
     "conclusion": "conclusion",
     "conclusions": "conclusion",
+    "conclusion and future work": "conclusion",
+    "conclusions and future work": "conclusion",
     "practical implications": "conclusion",
     "implications": "conclusion",
     "significance": "conclusion",
@@ -146,19 +168,58 @@ _AIM_START_RE = re.compile(
     re.IGNORECASE,
 )
 _LIMITATION_RE = re.compile(
-    r"\b(?:limitation|limitations|drawback|shortcoming|weakness|caveat|small sample|"
-    r"single[\-\s]center|retrospective nature|generalizability|selection bias|recall bias|"
-    r"information bias|unmeasured confounding|missing data|cannot establish causality|"
-    r"causal inference|low[\-\s]resource setting|"
-    r"requires? (?:further|external|prospective) validation|cautious interpretation|"
-    r"underpowered|heterogeneity across studies)\b",
+    r"\b(?:"
+    r"limitations?\s+(?:of\s+(?:this|our|the)\s+(?:study|work|paper|analysis|review|method|approach|model)|"
+    r"include|remain|are|were|is|was|should be noted)"
+    r"|(?:this|our|the)\s+(?:study|work|analysis|review|trial|cohort)\s+(?:has|had|is|was|remains?)?\s*"
+    r"(?:several|some|certain|a\s+few|notable|key|main|major)?\s*(?:limitations?|limited|constrained|subject\s+to)"
+    r"|(?:notable|major|main|key|primary|potential|important|acknowledged|several|some)\s+limitations?"
+    r"|(?:was|were|is|are|remains?)\s+limited\s+(?:by|to)\b"
+    r"|\bdrawbacks?\b|\bshortcomings?\b|\bweaknesses?\b|\bcaveats?\b"
+    r"|(?:subject|prone|vulnerable)\s+to\s+(?:[a-z]+\s+)?bias"
+    r"|\b(?:selection|recall|information|reporting|measurement|observer|publication|attrition)\s+bias\b"
+    r"|\b(?:small\s+sample(?:\s+size)?|small\s+cohort|underpowered|insufficient\s+power)\b"
+    r"|\b(?:single[\-\s]?(?:center|centre|institution|region|site))\b"
+    r"|\b(?:retrospective\s+(?:nature|design)|cross[\-\s]sectional\s+(?:nature|design))\b"
+    r"|\b(?:cannot\s+establish\s+causality|precludes?\s+causal\s+inference|causal\s+inference\s+cannot\s+be)\b"
+    r"|\b(?:unmeasured|residual)\s+confounding\b"
+    r"|\b(?:missing\s+data|incomplete\s+records|loss\s+to\s+follow[\-\s]up)\b.*?\b(?:limit|bias|affect|constraint|challenge)"
+    r"|\b(?:lacks?|lack\s+of|absence\s+of)\s+(?:external|prospective|long[\-\s]term)\s+validation\b"
+    r"|\b(?:requires?|warrants?|needs?)\s+(?:further|external|prospective|independent)\s+validation\b"
+    r"|\b(?:limits?|limited|restricts?)\s+(?:the\s+)?(?:generalizability|external\s+validity|transferability)\b"
+    r"|\b(?:may\s+not\s+generalize|cannot\s+be\s+generalized|limited\s+generalizability)\b"
+    r"|\bheterogeneity\s+across\s+studies\b"
+    r"|\bthreats?\s+to\s+(?:internal|external|construct|conclusion)?\s*validity\b"
+    r")\b",
     re.IGNORECASE,
 )
-_STRONG_LIMITATION_RE = re.compile(
-    r"\b(?:limitation|limitations|drawback|shortcoming|weakness|caveat|small sample|"
-    r"single[\-\s]center|retrospective nature|selection bias|recall bias|"
-    r"cannot establish causality|requires? (?:further|external|prospective) validation|"
-    r"underpowered)\b",
+_PRIOR_WORK_LIMITATION_RE = re.compile(
+    r"^\s*(?:previous|prior|existing|earlier|traditional|conventional|past|many|most)\s+"
+    r"(?:studies|work|works|research|methods|models|approaches|literature|efforts)\b",
+    re.IGNORECASE,
+)
+_MITIGATION_STEP_RE = re.compile(
+    r"^\s*to\s+(?:mitigate|address|overcome|reduce|prevent|avoid|control|account\s+for|handle|minimize)\b",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_LIMITATION_PHRASE_RE = re.compile(
+    r"\b(?:seeking\s+to\s+understand\s+how\s+data\s+limitations|"
+    r"(?:address|addresses|addressing|overcome|overcomes|overcoming|mitigate|mitigating)\s+(?:the\s+)?limitations?\s+of)\b",
+    re.IGNORECASE,
+)
+_PURE_STRENGTH_RE = re.compile(
+    r"^\s*(?:a\s+(?:major|key|main|important|notable)|the\s+(?:major|key|main))\s+strengths?\b",
+    re.IGNORECASE,
+)
+_SELF_REF_LIMITATION_RE = re.compile(
+    r"\b(?:this|our)\s+(?:study|work|analysis|paper|trial|cohort|review)(?:'s)?\b",
+    re.IGNORECASE,
+)
+_FABRICATED_BOILERPLATE_RE = re.compile(
+    r"(?:evaluation scope constrained to tested benchmark datasets|"
+    r"requires domain generalization|"
+    r"experimental framework and computational methodology detailed in the manuscript|"
+    r"demonstrated performance gains and empirical validation on standard benchmarks)",
     re.IGNORECASE,
 )
 _RELEVANCE_RE = re.compile(
@@ -259,6 +320,8 @@ _GENERIC_METHODOLOGY_CUES = re.compile(
 def extract_pdf_pages(pdf_bytes: bytes, max_pages: int = 40) -> list[dict]:
     """Extracts text per page (1-indexed) from a PDF up to max_pages."""
     try:
+        from pypdf import PdfReader
+
         reader = PdfReader(io.BytesIO(pdf_bytes))
         pages = []
         for idx, page in enumerate(reader.pages[:max_pages]):
@@ -435,28 +498,64 @@ def _collect_slot_matches(segments: list[dict]) -> tuple[MethodologyDetails, dic
         "aim": [],
         "methods": [],
         "results": [],
-        "limitations": [],
+        "limitations": [],  # list of (priority, seq, sent, sec, pg)
         "relevance": [],
     }
     evidence: list[EvidenceItem] = []
 
-    def _add_evidence(field: str, sent: str, sec: Optional[str], pg: Optional[int]):
-        if len(evidence) >= 16:
+    def _add_evidence(
+        field: str,
+        sent: str,
+        sec: Optional[str],
+        pg: Optional[int],
+        source_type: Optional[str] = None,
+    ):
+        if len(evidence) >= 20:
             return
         if any(e.field == field and e.quote == sent for e in evidence):
             return
-        evidence.append(EvidenceItem(field=field, quote=sent, section=sec, page=pg))
+        evidence.append(
+            EvidenceItem(field=field, quote=sent, section=sec, page=pg, source_type=source_type)
+        )
 
+    seq_counter = 0
     for seg in segments:
         sec = seg["section"]
         cat = seg["category"]
         pg = seg["page"]
         for sent in _split_sentences(seg["text"]):
+            seq_counter += 1
             is_aim = bool(_AIM_START_RE.match(sent))
-            is_limit = bool(_LIMITATION_RE.search(sent) or cat == "limitations")
             has_outcome = _contains_measured_outcome(sent)
             is_metric_def = _is_metric_definition_sentence(sent)
             is_rel = bool(_RELEVANCE_RE.search(sent) or cat == "conclusion")
+
+            # Determine if sentence explicitly states a limitation of THIS study
+            is_ambiguous_or_prior = bool(
+                _PRIOR_WORK_LIMITATION_RE.search(sent)
+                or _MITIGATION_STEP_RE.search(sent)
+                or _AMBIGUOUS_LIMITATION_PHRASE_RE.search(sent)
+            )
+            is_explicit_limit = False
+            limit_priority = 3
+            if cat == "limitations":
+                if not (_PURE_STRENGTH_RE.match(sent) and not _LIMITATION_RE.search(sent)) and not is_ambiguous_or_prior:
+                    is_explicit_limit = True
+                    limit_priority = 0
+            elif not is_ambiguous_or_prior and _LIMITATION_RE.search(sent):
+                if cat in ("background", "aim") or is_aim:
+                    if _SELF_REF_LIMITATION_RE.search(sent):
+                        is_explicit_limit = True
+                        limit_priority = 3
+                elif cat == "discussion":
+                    is_explicit_limit = True
+                    limit_priority = 1
+                elif cat == "conclusion":
+                    is_explicit_limit = True
+                    limit_priority = 2
+                elif not is_rel:
+                    is_explicit_limit = True
+                    limit_priority = 3
 
             has_method_signal = any([
                 _STUDY_DESIGN_RE.search(sent),
@@ -470,9 +569,8 @@ def _collect_slot_matches(segments: list[dict]) -> tuple[MethodologyDetails, dic
             ])
 
             # 1. Classify sentence cleanly (strictly separate measured outcomes from methodology)
-            if (is_limit and not is_rel and not is_aim) or _STRONG_LIMITATION_RE.search(sent) or cat == "limitations":
-                categorized["limitations"].append(sent)
-                _add_evidence("limitations", sent, sec, pg)
+            if is_explicit_limit and not (cat == "results" and has_outcome):
+                categorized["limitations"].append((limit_priority, seq_counter, sent, sec, pg))
             elif has_outcome:
                 categorized["results"].append(sent)
                 _add_evidence("result", sent, sec, pg)
@@ -484,9 +582,6 @@ def _collect_slot_matches(segments: list[dict]) -> tuple[MethodologyDetails, dic
                 _add_evidence("result", sent, sec, pg)
             elif is_aim and not has_method_signal:
                 categorized["aim"].append(sent)
-                if is_limit:
-                    categorized["limitations"].append(sent)
-                    _add_evidence("limitations", sent, sec, pg)
             elif (cat == "methods" or has_method_signal) and not is_rel:
                 categorized["methods"].append(sent)
                 _add_evidence("methodology", sent, sec, pg)
@@ -519,6 +614,15 @@ def _collect_slot_matches(segments: list[dict]) -> tuple[MethodologyDetails, dic
                     for m_met in _METRICS_NAMES_RE.finditer(sent):
                         slot_values["evaluation_metrics"].append(m_met.group(0).strip())
 
+    # Sort limitation candidates by section priority (Limitations -> Discussion -> Conclusion -> Abstract/body)
+    categorized["limitations"].sort(key=lambda item: (item[0], item[1]))
+    prioritized_limit_sents = []
+    for _, _, lim_sent, lim_sec, lim_pg in categorized["limitations"]:
+        if lim_sent not in prioritized_limit_sents:
+            prioritized_limit_sents.append(lim_sent)
+            _add_evidence("limitations", lim_sent, lim_sec, lim_pg, source_type="author_reported")
+    categorized["limitations"] = prioritized_limit_sents
+
     def _summarize_slot(key: str, max_items: int = 3, sep: str = "; ") -> Optional[str]:
         vals = slot_values[key]
         if not vals:
@@ -545,16 +649,37 @@ def _collect_slot_matches(segments: list[dict]) -> tuple[MethodologyDetails, dic
     return details, categorized, evidence
 
 
+_EMPTY_LIMITATION_SENTINELS_RE = re.compile(
+    r"^(?:none|n/?a|not\s+(?:applicable|stated|reported|mentioned|specified|available)|"
+    r"not\s+explicitly\s+reported\s+in\s+the\s+available\s+source\.?|"
+    r"no\s+(?:explicit\s+)?limitations?\s+(?:stated|reported|found|mentioned|identified)\.?)$",
+    re.IGNORECASE,
+)
+
+
+def _clean_limitation_text(text: Optional[str]) -> Optional[str]:
+    val = (text or "").strip()
+    if not val:
+        return None
+    if _EMPTY_LIMITATION_SENTINELS_RE.match(val):
+        return None
+    if _FABRICATED_BOILERPLATE_RE.search(val):
+        return None
+    return val
+
+
 def validate_and_clean_extraction(
     extraction: StructuredExtraction,
     topic: str = "",
     field: str = "",
 ) -> StructuredExtraction:
     """
-    Validates schema fields and enforces separation between methodology and measured outcomes.
-    Strips any accuracy/AUC/F1/measured-outcome sentences out of methodology and moves them to result.
+    Validates schema fields and enforces separation between methodology and measured outcomes,
+    as well as academic integrity on author-reported vs AI-inferred vs unreported limitations.
     """
     cleaned_methodology, moved_outcomes = _strip_outcomes_from_methodology(extraction.methodology)
+    if _FABRICATED_BOILERPLATE_RE.search(cleaned_methodology):
+        cleaned_methodology = ""
 
     # Also sanitize methodology_details slots against measured outcomes
     details_dict = extraction.methodology_details.model_dump()
@@ -575,8 +700,9 @@ def validate_and_clean_extraction(
         if moved not in result_parts:
             result_parts.append(moved)
     cleaned_result = _dedupe_join(result_parts)
+    if _FABRICATED_BOILERPLATE_RE.search(cleaned_result):
+        cleaned_result = ""
 
-    # Filter out generic fabricated boilerplate if somehow injected
     scope_label = {
         "full_text": "full text",
         "abstract": "abstract",
@@ -590,11 +716,66 @@ def validate_and_clean_extraction(
     if not cleaned_result:
         cleaned_result = f"No explicit empirical results stated in the provided {scope_label}."
 
-    cleaned_limitations = (extraction.limitations or "").strip()
-    if not cleaned_limitations:
-        cleaned_limitations = f"No explicit limitations stated in the provided {scope_label}."
+    # Limitations separation & honesty rules
+    lim_details = extraction.limitations_details
+    author_reported = _clean_limitation_text(lim_details.author_reported)
+    inferred_obs = _clean_limitation_text(lim_details.inferred_observations)
+    fallback_lim = _clean_limitation_text(extraction.limitations)
 
-    cleaned_relevance = (extraction.relevance or "").strip()
+    if not author_reported and not inferred_obs and fallback_lim:
+        # Check if fallback_lim already contains an "AI-inferred observations:" marker
+        m_inf = re.split(r"\bAI-inferred observations:\s*", fallback_lim, maxsplit=1, flags=re.IGNORECASE)
+        if len(m_inf) == 2:
+            author_reported = _clean_limitation_text(m_inf[0])
+            inferred_obs = _clean_limitation_text(m_inf[1])
+        else:
+            author_reported = fallback_lim
+
+    # Strip any ambiguous/prior-work/mitigation sentences from author_reported
+    if author_reported:
+        valid_lim_sents = [
+            s for s in _split_sentences(author_reported)
+            if not (
+                _PRIOR_WORK_LIMITATION_RE.search(s)
+                or _MITIGATION_STEP_RE.search(s)
+                or _AMBIGUOUS_LIMITATION_PHRASE_RE.search(s)
+            )
+        ]
+        author_reported = _dedupe_join(valid_lim_sents) or None
+
+    if extraction.source_scope == "metadata_only" and not author_reported and not inferred_obs:
+        lim_status = "source_unavailable"
+        cleaned_limitations = "Source text unavailable: only bibliographic metadata was retrieved (no abstract or full text provided)."
+    elif author_reported and inferred_obs:
+        lim_status = "author_and_inferred"
+        cleaned_limitations = f"{author_reported}\n\nAI-inferred observations: {inferred_obs}"
+    elif author_reported:
+        lim_status = "author_reported"
+        cleaned_limitations = author_reported
+    elif inferred_obs:
+        lim_status = "inferred_only"
+        cleaned_limitations = f"Not explicitly reported in the available source.\n\nAI-inferred observations: {inferred_obs}"
+    else:
+        lim_status = "none_reported"
+        cleaned_limitations = "Not explicitly reported in the available source."
+
+    cleaned_lim_details = LimitationsDetails(
+        status=lim_status,
+        author_reported=author_reported,
+        inferred_observations=inferred_obs,
+    )
+
+    # Deduplicate relevance against sentences already placed in methodology, result, or limitations
+    existing_norm = {
+        re.sub(r"\s+", " ", s.lower().strip())
+        for block in (cleaned_methodology, cleaned_result, author_reported or "")
+        for s in _split_sentences(block)
+    }
+    rel_sents = [
+        s for s in _split_sentences(extraction.relevance or "")
+        if re.sub(r"\s+", " ", s.lower().strip()) not in existing_norm
+    ]
+    cleaned_relevance = _dedupe_join(rel_sents)
     if not cleaned_relevance:
         if topic or field:
             cleaned_relevance = f"Addresses {topic or field}" + (f" ({field})" if topic and field and topic.lower() != field.lower() else "") + "."
@@ -605,10 +786,18 @@ def validate_and_clean_extraction(
     cleaned_evidence = []
     for ev in extraction.evidence:
         q = (ev.quote or "").strip()
-        if not q:
+        if not q or _FABRICATED_BOILERPLATE_RE.search(q):
             continue
         if ev.field == "methodology" and _contains_measured_outcome(q):
-            cleaned_evidence.append(EvidenceItem(field="result", quote=q, section=ev.section, page=ev.page))
+            cleaned_evidence.append(
+                EvidenceItem(field="result", quote=q, section=ev.section, page=ev.page, source_type=ev.source_type)
+            )
+        elif ev.field == "limitations" and (
+            _PRIOR_WORK_LIMITATION_RE.search(q)
+            or _MITIGATION_STEP_RE.search(q)
+            or _AMBIGUOUS_LIMITATION_PHRASE_RE.search(q)
+        ):
+            continue
         else:
             cleaned_evidence.append(ev)
 
@@ -617,6 +806,7 @@ def validate_and_clean_extraction(
         extraction_method=extraction.extraction_method,
         page_count=extraction.page_count,
         methodology_details=cleaned_details,
+        limitations_details=cleaned_lim_details,
         methodology=cleaned_methodology,
         result=cleaned_result,
         limitations=cleaned_limitations,
@@ -691,6 +881,11 @@ def heuristic_extract_sections(
             extraction_method="heuristic",
             page_count=page_count,
             methodology_details=details,
+            limitations_details=LimitationsDetails(
+                status="author_reported" if limitations_raw else "none_reported",
+                author_reported=limitations_raw or None,
+                inferred_observations=None,
+            ),
             methodology=methodology_raw,
             result=result_raw,
             limitations=limitations_raw,
@@ -737,7 +932,13 @@ Rules:
 2. Do NOT assume this is a machine learning paper. Adapt faithfully to any discipline (clinical trials, epidemiology, qualitative/social sciences, physics/chemistry, engineering, humanities, systematic reviews, etc.).
 3. NEVER invent or infer missing methodological details. Set any unstated sub-field in "methodology_details" to null.
 4. CRITICAL: Do NOT include achieved accuracy, AUC, F1-score, sensitivity/specificity numbers, p-values, effect sizes, or measured outcomes in "methodology" or "methodology_details". Those belong strictly in "result". Evaluation metric NAMES (without numbers) belong in "evaluation_metrics" / "methodology".
-5. Prefer explicitly stated facts and include verbatim supporting quotes with section/page references where available.
+5. LIMITATIONS INTEGRITY:
+   - Extract "author_reported_limitations" ONLY if the authors explicitly state limitations/constraints of their own study (prioritize Limitations, Discussion, and Conclusion sections in full text; in abstracts, extract ONLY if explicitly mentioned).
+   - Do NOT confuse research aims ("seeking to understand how data limitations..."), prior-work critiques, or mitigation steps ("to mitigate bias...") with study limitations.
+   - NEVER invent sample size restrictions, dataset limitations, bias, generalizability issues, or recommendations.
+   - If no explicit limitations are reported by the authors, set "author_reported_limitations" to null.
+   - Only include "inferred_limitations" if a concrete methodological constraint is directly evidenced in the provided text and NOT already stated by the authors; otherwise set "inferred_limitations" to null.
+6. Prefer explicitly stated facts and include verbatim supporting quotes with section/page references where available.
 
 Return ONLY pure valid JSON (no markdown code fences) matching this exact schema:
 {{
@@ -759,13 +960,16 @@ Return ONLY pure valid JSON (no markdown code fences) matching this exact schema
   }},
   "methodology": "Concise factual summary of methods/design/data/metrics ONLY (no achieved accuracy/AUC/F1/measured outcomes)",
   "result": "Concise factual summary of measured outcomes, quantitative metrics achieved, and empirical findings",
-  "limitations": "Explicitly stated limitations/constraints, or '' if none stated",
+  "author_reported_limitations": "Only limitations explicitly stated by the paper's authors, or null if none stated",
+  "inferred_limitations": "Only grounded methodological observations not stated by authors, or null",
+  "limitations": "Combined summary if applicable, or '' if none stated",
   "relevance": "Stated contribution, clinical/practical/scientific significance, or implications",
   "evidence": [
     {{
       "field": "methodology | result | limitations | relevance",
+      "source_type": "author_reported | inferred",
       "quote": "Verbatim supporting sentence/passage from the source",
-      "section": "Section heading if known (e.g. Abstract, Methods, Results, Discussion) or null",
+      "section": "Section heading if known (e.g. Abstract, Methods, Results, Limitations, Discussion, Conclusion) or null",
       "page": 1
     }}
   ]
@@ -830,12 +1034,16 @@ def _build_validated_from_ai(
                 pg_int = int(pg) if pg is not None else None
             except (TypeError, ValueError):
                 pg_int = None
+            src_type = raw_ev.get("source_type")
+            if src_type not in ("author_reported", "inferred"):
+                src_type = "author_reported" if f == "limitations" else None
             evidence_items.append(
                 EvidenceItem(
                     field=f,
                     quote=q,
                     section=(raw_ev.get("section") or None),
                     page=pg_int,
+                    source_type=src_type,
                 )
             )
 
@@ -847,15 +1055,38 @@ def _build_validated_from_ai(
     ai_scope = ai_result.get("source_scope")
     resolved_scope = ai_scope if ai_scope in ("full_text", "abstract", "partial_text", "image_ocr", "metadata_only") else source_scope
 
+    author_rep_lim = (ai_result.get("author_reported_limitations") or "").strip() or None
+    inferred_lim = (ai_result.get("inferred_limitations") or "").strip() or None
+    raw_combined_lim = (ai_result.get("limitations") or "").strip()
+    if not author_rep_lim and not inferred_lim and raw_combined_lim:
+        author_rep_lim = raw_combined_lim
+
+    # If AI returned author-reported limitations, require grounding via either an evidence quote
+    # or an exact match in heuristic limitations; otherwise downgrade unsupported claims.
+    lim_evidence_quotes = [e for e in evidence_items if e.field == "limitations"]
+    if author_rep_lim and not lim_evidence_quotes and not _EMPTY_LIMITATION_SENTINELS_RE.match(author_rep_lim):
+        fb_lim = ((fallback_heuristic.get("extraction_details") or {}).get("limitations_details") or {}).get("author_reported")
+        if fb_lim:
+            author_rep_lim = fb_lim
+        else:
+            # No supporting source passage was supplied for an author-reported claim
+            if not inferred_lim and not _FABRICATED_BOILERPLATE_RE.search(author_rep_lim):
+                inferred_lim = author_rep_lim
+            author_rep_lim = None
+
     structured = validate_and_clean_extraction(
         StructuredExtraction(
             source_scope=resolved_scope,
             extraction_method="gemini",
             page_count=page_count,
             methodology_details=details,
+            limitations_details=LimitationsDetails(
+                author_reported=author_rep_lim,
+                inferred_observations=inferred_lim,
+            ),
             methodology=(ai_result.get("methodology") or "").strip(),
             result=(ai_result.get("result") or "").strip(),
-            limitations=(ai_result.get("limitations") or "").strip(),
+            limitations=raw_combined_lim,
             relevance=(ai_result.get("relevance") or "").strip(),
             evidence=evidence_items,
         ),

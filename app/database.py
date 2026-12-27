@@ -2,11 +2,9 @@ import csv
 import json
 import os
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Optional
-
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 from .config import BASE_DIR, load_config
 
@@ -19,6 +17,9 @@ try:
 except ImportError:
     psycopg = None
     dict_row = None
+
+_DB_INIT_LOCK = threading.Lock()
+_INITIALIZED_TARGET: Optional[tuple] = None
 
 
 def _get_database_url() -> str:
@@ -33,12 +34,32 @@ def is_postgres() -> bool:
     return bool(url.startswith("postgresql://") and psycopg is not None)
 
 
-def get_db_connection():
+def _current_db_target() -> tuple:
+    return (is_postgres(), _get_database_url() if is_postgres() else str(DB_PATH))
+
+
+def _raw_db_connection():
     if is_postgres():
         return psycopg.connect(_get_database_url(), row_factory=dict_row, connect_timeout=10)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def ensure_db_initialized():
+    global _INITIALIZED_TARGET
+    target = _current_db_target()
+    if _INITIALIZED_TARGET == target:
+        return
+    with _DB_INIT_LOCK:
+        target = _current_db_target()
+        if _INITIALIZED_TARGET != target:
+            init_db()
+
+
+def get_db_connection():
+    ensure_db_initialized()
+    return _raw_db_connection()
 
 
 def _sql(query: str) -> str:
@@ -57,7 +78,8 @@ def _fetchall(conn, query: str, params: tuple = ()) -> list[dict]:
 
 
 def init_db():
-    conn = get_db_connection()
+    global _INITIALIZED_TARGET
+    conn = _raw_db_connection()
     pg = is_postgres()
     id_col = "SERIAL PRIMARY KEY" if pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
     conn.execute(f"""
@@ -66,9 +88,16 @@ def init_db():
             email TEXT NOT NULL UNIQUE,
             name TEXT NOT NULL,
             password_hash TEXT NOT NULL,
+            plan TEXT DEFAULT 'free',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    if pg:
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS plan TEXT DEFAULT 'free'")
+    else:
+        u_cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "plan" not in u_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN plan TEXT DEFAULT 'free'")
     conn.execute("""
         CREATE TABLE IF NOT EXISTS app_meta (
             key TEXT PRIMARY KEY,
@@ -121,8 +150,10 @@ def init_db():
             conn.execute("ALTER TABLE papers ADD COLUMN group_id INTEGER")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_papers_user_id ON papers(user_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_papers_group_id ON papers(group_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_papers_user_group_id ON papers(user_id, group_id, id DESC)")
     conn.commit()
     conn.close()
+    _INITIALIZED_TARGET = _current_db_target()
 
 
 def get_meta_value(key: str) -> Optional[str]:
@@ -171,7 +202,7 @@ def get_user_by_email(email: str) -> Optional[dict]:
     conn = get_db_connection()
     row = _fetchone(
         conn,
-        "SELECT id, email, name, password_hash, created_at FROM users WHERE email = ?",
+        "SELECT id, email, name, password_hash, COALESCE(plan, 'free') AS plan, created_at FROM users WHERE email = ?",
         (email.strip().lower(),),
     )
     conn.close()
@@ -182,11 +213,31 @@ def get_user_by_id(user_id: int) -> Optional[dict]:
     conn = get_db_connection()
     row = _fetchone(
         conn,
-        "SELECT id, email, name, created_at FROM users WHERE id = ?",
+        "SELECT id, email, name, COALESCE(plan, 'free') AS plan, created_at FROM users WHERE id = ?",
         (user_id,),
     )
     conn.close()
     return row
+
+
+def update_user_plan(user_id: int, plan: str) -> Optional[dict]:
+    clean_plan = "pro" if str(plan).strip().lower() == "pro" else "free"
+    conn = get_db_connection()
+    conn.execute(_sql("UPDATE users SET plan = ? WHERE id = ?"), (clean_plan, user_id))
+    conn.commit()
+    conn.close()
+    return get_user_by_id(user_id)
+
+
+def get_user_workspace_usage(user_id: int) -> dict:
+    conn = get_db_connection()
+    g_row = _fetchone(conn, "SELECT COUNT(*) AS c FROM review_groups WHERE user_id = ?", (user_id,))
+    p_row = _fetchone(conn, "SELECT COUNT(*) AS c FROM papers WHERE user_id = ?", (user_id,))
+    conn.close()
+    return {
+        "projects_used": int(g_row["c"]) if g_row else 0,
+        "papers_used": int(p_row["c"]) if p_row else 0,
+    }
 
 
 def _validate_group_ownership(conn, group_id: Optional[int], user_id: Optional[int]) -> Optional[int]:
@@ -628,10 +679,13 @@ def export_to_csv(
     user_id: Optional[int] = None,
     group_id: Optional[int] = None,
     ungrouped: bool = False,
+    papers: Optional[list] = None,
+    cfg: Optional[dict] = None,
 ) -> str:
-    cfg = load_config()
+    cfg = cfg or load_config()
     target_path = Path(filepath) if filepath else _user_export_path("csv", user_id, cfg, group_id=group_id, ungrouped=ungrouped)
-    papers = get_papers(user_id=user_id, group_id=group_id, ungrouped=ungrouped)
+    if papers is None:
+        papers = get_papers(user_id=user_id, group_id=group_id, ungrouped=ungrouped)
     group_label = _resolve_export_group_label(papers, user_id=user_id, group_id=group_id, ungrouped=ungrouped)
 
     with open(target_path, "w", newline="", encoding="utf-8") as f:
@@ -659,10 +713,16 @@ def export_to_excel(
     user_id: Optional[int] = None,
     group_id: Optional[int] = None,
     ungrouped: bool = False,
+    papers: Optional[list] = None,
+    cfg: Optional[dict] = None,
 ) -> str:
-    cfg = load_config()
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    cfg = cfg or load_config()
     target_path = Path(filepath) if filepath else _user_export_path("xlsx", user_id, cfg, group_id=group_id, ungrouped=ungrouped)
-    papers = get_papers(user_id=user_id, group_id=group_id, ungrouped=ungrouped)
+    if papers is None:
+        papers = get_papers(user_id=user_id, group_id=group_id, ungrouped=ungrouped)
     group_label = _resolve_export_group_label(papers, user_id=user_id, group_id=group_id, ungrouped=ungrouped)
 
     wb = Workbook()
@@ -769,10 +829,12 @@ def export_to_markdown(
 
 def sync_exports(user_id: Optional[int] = None):
     cfg = load_config()
-    if cfg.get("auto_export_csv", True):
-        export_to_csv(user_id=user_id)
-    if cfg.get("auto_export_excel", True):
-        export_to_excel(user_id=user_id)
-
-
-init_db()
+    need_csv = bool(cfg.get("auto_export_csv", True))
+    need_xlsx = bool(cfg.get("auto_export_excel", True))
+    if not need_csv and not need_xlsx:
+        return
+    papers = get_papers(user_id=user_id)
+    if need_csv:
+        export_to_csv(user_id=user_id, papers=papers, cfg=cfg)
+    if need_xlsx:
+        export_to_excel(user_id=user_id, papers=papers, cfg=cfg)

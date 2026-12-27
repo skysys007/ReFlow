@@ -1,5 +1,29 @@
+import math
 from datetime import datetime
 from typing import Optional
+
+
+def format_percentile(value, short: bool = False) -> str:
+    """Formats a 0-100 percentile safely: integers get English ordinals (11th/12th/13th), fractional values omit ordinals."""
+    if value is None or isinstance(value, bool):
+        return ""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return ""
+    if math.isnan(num) or math.isinf(num) or num < 0.0 or num > 100.0:
+        return ""
+    rounded = round(num, 2)
+    unit = "pct" if short else "percentile"
+    if rounded.is_integer():
+        n = int(rounded)
+        if 11 <= (n % 100) <= 13:
+            suffix = "th"
+        else:
+            suffix = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+        return f"{n}{suffix} {unit}"
+    num_str = f"{rounded:.2f}".rstrip("0").rstrip(".")
+    return f"{num_str} {unit}"
 
 from .academic_api import (
     fetch_elsevier_serial_metrics,
@@ -174,7 +198,9 @@ def evaluate_journal(
 
     scopus_details_parts = []
     if scopus_rank and scopus_total:
-        scopus_details_parts.append(f"Global SJR Rank #{scopus_rank:,} of {scopus_total:,} ({scopus_percentile:.1f}th percentile).")
+        pct_str = format_percentile(scopus_percentile)
+        pct_suffix = f" ({pct_str})" if pct_str else ""
+        scopus_details_parts.append(f"Global SJR Rank #{scopus_rank:,} of {scopus_total:,}{pct_suffix}.")
     if sjr_match.get("coverage"):
         scopus_details_parts.append(f"Coverage: {sjr_match['coverage']}.")
     if three_yr_density is not None:
@@ -556,8 +582,10 @@ def _build_comparative_summary(
     core_match: dict,
     recommendation: str,
 ) -> str:
+    pct_short = format_percentile(scopus_report.get("percentile"), short=True)
     rank_text = (
-        f"Global SJR Rank #{scopus_report['rank']:,} of {scopus_report['total_ranked']:,} ({scopus_report['percentile']}th pct)"
+        f"Global SJR Rank #{scopus_report['rank']:,} of {scopus_report['total_ranked']:,}"
+        + (f" ({pct_short})" if pct_short else "")
         if scopus_report.get("rank")
         else "Unranked in SCImago"
     )

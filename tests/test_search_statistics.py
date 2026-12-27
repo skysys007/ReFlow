@@ -345,7 +345,7 @@ vm.runInContext(code, context);
 
   assert.strictEqual(elements['discover-result-count'].textContent, 'Showing 0 papers');
   assert.strictEqual(elements['discover-summary-pills'].innerHTML, '');
-  assert.ok(elements['discover-scope-note'].textContent.includes('0 verified in 10 checked'));
+  assert.ok(elements['discover-scope-note'].textContent.includes('0 matched filters of 10 retrieved'));
   assert.ok(elements['discover-scope-note'].textContent.includes('unfiltered provider matches'));
 
   // Now resolve stale req 1 late — must NOT overwrite req 2's stats!

@@ -8,6 +8,16 @@ from typing import Optional
 from .config import BASE_DIR
 
 RANKINGS_DB_PATH = BASE_DIR / "data" / "rankings.db"
+_OVERVIEW_CACHE: dict = {"key": None, "value": None}
+_TOP_VENUES_CACHE: dict = {"key": None, "value": None}
+
+
+def _rankings_cache_key() -> tuple:
+    try:
+        mtime = RANKINGS_DB_PATH.stat().st_mtime if RANKINGS_DB_PATH.exists() else None
+    except OSError:
+        mtime = None
+    return (str(RANKINGS_DB_PATH), mtime)
 
 SPECIAL_CHAR_FOLD = str.maketrans({
     "ß": "ss", "ẞ": "SS",
@@ -421,6 +431,21 @@ def search_venues(
     offset: int = 0,
 ) -> dict:
     """Searches the SCImago/Scopus venue database with rich filters and pagination."""
+    is_default_home_query = (
+        not query
+        and not quartile
+        and not area
+        and not venue_type
+        and not open_access_only
+        and active_only
+        and sort_by == "rank"
+        and offset == 0
+        and limit <= 20
+    )
+    cache_key = (_rankings_cache_key(), limit) if is_default_home_query else None
+    if cache_key and _TOP_VENUES_CACHE["key"] == cache_key and _TOP_VENUES_CACHE["value"] is not None:
+        return _TOP_VENUES_CACHE["value"]
+
     conn = _get_conn()
     if conn is None:
         return {"venues": [], "total": 0, "areas": []}
@@ -491,18 +516,26 @@ def search_venues(
         meta_rows = cur.execute("SELECT key, value FROM meta").fetchall()
         meta = {r["key"]: r["value"] for r in meta_rows}
 
-        return {
+        result = {
             "venues": venues,
             "total": total,
             "limit": limit,
             "offset": offset,
             "meta": meta,
         }
+        if cache_key:
+            _TOP_VENUES_CACHE["key"] = cache_key
+            _TOP_VENUES_CACHE["value"] = result
+        return result
     finally:
         conn.close()
 
 
 def get_rankings_overview() -> dict:
+    key = _rankings_cache_key()
+    if _OVERVIEW_CACHE["key"] == key and _OVERVIEW_CACHE["value"] is not None:
+        return _OVERVIEW_CACHE["value"]
+
     conn = _get_conn()
     if conn is None:
         return {"available": False}
@@ -515,6 +548,9 @@ def get_rankings_overview() -> dict:
                 "SELECT sjr_best_quartile, COUNT(*) c FROM sjr_sources WHERE is_active_latest = 1 GROUP BY sjr_best_quartile"
             ).fetchall()
         }
-        return {"available": True, "meta": meta, "active_quartiles": quartiles}
+        result = {"available": True, "meta": meta, "active_quartiles": quartiles}
+        _OVERVIEW_CACHE["key"] = key
+        _OVERVIEW_CACHE["value"] = result
+        return result
     finally:
         conn.close()

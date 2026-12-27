@@ -7,6 +7,8 @@ let groupCounts = { total_count: 0, ungrouped_count: 0 };
 let activeGroupFilter = 'all';
 let groupModalTargetId = null;
 let groupModalAfterSaveTarget = null;
+let selectedCompareIds = new Set();
+let workspacePlanState = null;
 
 // Discover state
 let discoverState = {
@@ -34,6 +36,104 @@ let authState = {
   user: null,
 };
 let pendingAuthCallback = null;
+let pendingAuthInFlight = false;
+
+let syncState = {
+  status: 'unauthenticated', // 'unauthenticated' | 'unsaved' | 'syncing' | 'synced' | 'failed' | 'offline'
+  lastSyncedAt: null,
+  lastError: '',
+};
+
+let tesseractLoadPromise = null;
+
+function formatPercentile(value, { short = false } = {}) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return '';
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0 || num > 100) return '';
+  const rounded = Math.round(num * 100) / 100;
+  const unit = short ? 'pct' : 'percentile';
+  if (Number.isInteger(rounded)) {
+    const mod100 = rounded % 100;
+    const suffix = (mod100 >= 11 && mod100 <= 13)
+      ? 'th'
+      : ({ 1: 'st', 2: 'nd', 3: 'rd' }[rounded % 10] || 'th');
+    return `${rounded}${suffix} ${unit}`;
+  }
+  const formatted = String(rounded);
+  return `${formatted} ${unit}`;
+}
+
+function setSyncStatus(status, { timestamp = undefined, error = '' } = {}) {
+  syncState.status = status;
+  if (timestamp !== undefined) {
+    syncState.lastSyncedAt = timestamp;
+  }
+  syncState.lastError = error || '';
+  renderSyncStatus();
+}
+
+function renderSyncStatus() {
+  const pill = document.getElementById('review-sync-pill');
+  const lastSync = document.getElementById('last-sync-time');
+  const timeStr = syncState.lastSyncedAt
+    ? syncState.lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : '';
+
+  const statusMap = {
+    unauthenticated: { cls: 'neutral-pill', html: 'Not signed in', foot: 'Sign in to sync · CSV · XLSX · Markdown' },
+    unsaved: {
+      cls: 'px-2.5 h-6 inline-flex items-center rounded-full text-[11.5px] font-medium bg-[#fef9ec] text-[#854d0e] border border-[#ead7a3]',
+      html: 'Unsaved changes',
+      foot: timeStr ? `Unsaved changes · Last synced ${timeStr}` : 'Local changes awaiting sync',
+    },
+    syncing: {
+      cls: 'status-pill',
+      html: '<span class="dot"></span><span>Syncing...</span>',
+      foot: timeStr ? `Syncing... · Last synced ${timeStr}` : 'Syncing with server...',
+    },
+    synced: {
+      cls: 'status-pill',
+      html: '<span class="dot"></span><span>Synced</span>',
+      foot: timeStr ? `Synced ${timeStr} · CSV · XLSX · Markdown` : 'CSV · XLSX · Markdown',
+    },
+    failed: {
+      cls: 'px-2.5 h-6 inline-flex items-center rounded-full text-[11.5px] font-medium bg-[#fef2f2] text-[#991b1b] border border-[#f3c8c8]',
+      html: 'Sync failed',
+      foot: `${syncState.lastError ? `Sync failed (${syncState.lastError})` : 'Sync failed'}${timeStr ? ` · Last synced ${timeStr}` : ''}`,
+    },
+    offline: {
+      cls: 'px-2.5 h-6 inline-flex items-center rounded-full text-[11.5px] font-medium bg-[#fef9ec] text-[#854d0e] border border-[#ead7a3]',
+      html: 'Offline',
+      foot: `Offline — cannot sync${timeStr ? ` · Last synced ${timeStr}` : ''}`,
+    },
+  };
+
+  const cfg = statusMap[syncState.status] || statusMap.unauthenticated;
+  if (pill) {
+    pill.className = cfg.cls;
+    pill.innerHTML = cfg.html;
+  }
+  if (lastSync) {
+    lastSync.textContent = cfg.foot;
+  }
+}
+
+function ensureTesseractLoaded() {
+  if (typeof window !== 'undefined' && window.Tesseract) return Promise.resolve(window.Tesseract);
+  if (tesseractLoadPromise) return tesseractLoadPromise;
+  tesseractLoadPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    script.async = true;
+    script.onload = () => (window.Tesseract ? resolve(window.Tesseract) : reject(new Error('OCR library unavailable')));
+    script.onerror = () => {
+      tesseractLoadPromise = null;
+      reject(new Error('Failed to load OCR engine'));
+    };
+    document.head.appendChild(script);
+  });
+  return tesseractLoadPromise;
+}
 
 function loadStoredAuth() {
   try {
@@ -63,19 +163,25 @@ function clearAuthSession() {
   groupsCache = [];
   groupCounts = { total_count: 0, ungrouped_count: 0 };
   activeGroupFilter = 'all';
+  selectedCompareIds.clear();
+  workspacePlanState = null;
   try {
     localStorage.removeItem('reflow_jwt');
     localStorage.removeItem('reflow_user');
   } catch (_) {}
+  setSyncStatus('unauthenticated', { timestamp: null, error: '' });
   renderAuthControls();
   renderGroupsBar();
+  renderWorkspacePlan();
+  updateCompareButton();
   populateEvaluatorGroupSelect('');
 }
 
 function renderAuthControls() {
+  const signedIn = Boolean(authState.token);
   const container = document.getElementById('auth-header-controls');
   if (container) {
-    if (authState.token && authState.user) {
+    if (signedIn && authState.user) {
       container.innerHTML = `
         <span class="neutral-pill !h-8 !px-3 max-w-[130px] truncate hidden sm:inline-flex" title="${escapeAttr(authState.user.email || '')}">${escapeHtml(authState.user.name || authState.user.email)}</span>
         <button type="button" onclick="logoutUser()" class="btn-pill-secondary !h-9 !px-3.5 !text-[12.5px]">Sign out</button>
@@ -87,10 +193,16 @@ function renderAuthControls() {
     }
   }
 
+  const evaluatorNotice = document.getElementById('evaluator-auth-notice');
+  const evaluatorWrap = document.getElementById('evaluator-panel-wrap');
+  if (evaluatorNotice && evaluatorWrap) {
+    evaluatorNotice.classList.toggle('hidden', signedIn);
+    evaluatorWrap.classList.toggle('hidden', !signedIn);
+  }
+
   const settingsNotice = document.getElementById('settings-auth-notice');
   const settingsWrap = document.getElementById('settings-panel-wrap');
   if (settingsNotice && settingsWrap) {
-    const signedIn = Boolean(authState.token);
     settingsNotice.classList.toggle('hidden', signedIn);
     settingsWrap.classList.toggle('hidden', !signedIn);
   }
@@ -100,7 +212,7 @@ function openAuthModal(mode = 'login', noticeText = '') {
   setAuthMode(mode);
   const sub = document.getElementById('auth-modal-subtitle');
   if (sub) {
-    sub.textContent = noticeText || 'Access your private Literature Review and settings.';
+    sub.textContent = noticeText || 'Sign in to access your Literature Review, paper evaluations, and settings.';
   }
   const errEl = document.getElementById('auth-error-msg');
   if (errEl) {
@@ -162,8 +274,15 @@ async function submitAuthForm(e) {
     const cb = pendingAuthCallback;
     pendingAuthCallback = null;
     document.getElementById('auth-modal').classList.add('hidden');
-    await Promise.all([loadGroups(), loadPapers(), loadSettings()]);
-    if (typeof cb === 'function') cb();
+    await Promise.all([loadGroups(), loadPapers(), loadWorkspacePlan()]);
+    if (typeof cb === 'function' && !pendingAuthInFlight) {
+      pendingAuthInFlight = true;
+      try {
+        await cb();
+      } finally {
+        pendingAuthInFlight = false;
+      }
+    }
   } catch (err) {
     errEl.textContent = err.message;
     errEl.classList.remove('hidden');
@@ -173,6 +292,7 @@ async function submitAuthForm(e) {
 }
 
 function logoutUser() {
+  pendingAuthCallback = null;
   clearAuthSession();
   renderLiteratureTable([]);
   document.getElementById('gemini-status-label').textContent = 'Sign in required';
@@ -193,34 +313,78 @@ async function authFetch(url, options = {}) {
   return resp;
 }
 
+function setupEvaluationDraftTracking() {
+  const draftIds = [
+    'field-title', 'field-author', 'field-journal', 'field-year', 'field-doi',
+    'field-group-id', 'field-relevance', 'field-methodology', 'field-result', 'field-limitations',
+  ];
+  draftIds.forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const evt = el.tagName === 'SELECT' ? 'change' : 'input';
+    el.addEventListener(evt, () => {
+      if (authState.token && currentEvaluatedData) {
+        setSyncStatus('unsaved');
+      }
+    });
+  });
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   syncThemeUI();
   updateFilterBadge();
   loadStoredAuth();
   renderAuthControls();
   renderGroupsBar();
+  renderSyncStatus();
   setupDropZone();
-  loadRankingsOverview();
-  loadHomeTopVenues();
+  setupEvaluationDraftTracking();
+
+  // Load overview, top venues, and session state in parallel for faster initial load
+  const overviewPromise = loadRankingsOverview();
+  const topVenuesPromise = loadHomeTopVenues();
 
   if (authState.token) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setSyncStatus('offline');
+    } else {
+      setSyncStatus('syncing');
+    }
     try {
       const meResp = await authFetch('/api/auth/me');
       if (meResp.ok) {
         const meData = await meResp.json();
         if (meData.user) setAuthSession(authState.token, meData.user);
-        await loadGroups();
-        loadPapers();
-        loadSettings();
+        await Promise.all([loadGroups(), loadPapers(), loadWorkspacePlan()]);
+      } else if (meResp.status !== 401) {
+        setSyncStatus('failed', { error: `HTTP ${meResp.status}` });
+        renderLiteratureTable([]);
       } else {
         renderLiteratureTable([]);
       }
-    } catch (_) {
+    } catch (err) {
+      setSyncStatus(
+        typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'failed',
+        { error: 'Connection unavailable' }
+      );
       renderLiteratureTable([]);
     }
   } else {
+    setSyncStatus('unauthenticated', { timestamp: null, error: '' });
     renderLiteratureTable([]);
   }
+
+  await Promise.allSettled([overviewPromise, topVenuesPromise]);
+  handleInitialUrlParams();
+
+  window.addEventListener('offline', () => {
+    if (authState.token) setSyncStatus('offline');
+  });
+  window.addEventListener('online', () => {
+    if (authState.token) {
+      Promise.all([loadGroups(), loadPapers(document.getElementById('table-search-input')?.value.trim() || '')]);
+    }
+  });
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -286,8 +450,9 @@ function switchTab(tabId) {
   }
 
   if (tabId === 'table') {
-    Promise.all([loadGroups(), loadPapers()]);
+    Promise.all([loadGroups(), loadPapers(document.getElementById('table-search-input')?.value.trim() || '')]);
   } else if (tabId === 'evaluator') {
+    renderAuthControls();
     if (authState.token && !groupsCache.length) loadGroups();
   } else if (tabId === 'settings') {
     renderAuthControls();
@@ -295,28 +460,34 @@ function switchTab(tabId) {
   } else if (tabId === 'venues' && !venueState.loadedOnce) {
     loadVenues(0);
   }
-  lucide.createIcons();
+  if (window.lucide) lucide.createIcons();
 }
 
 async function loadRankingsOverview() {
+  const pill = document.getElementById('rankings-meta-pill');
+  if (pill) {
+    pill.innerHTML = `<span class="dot"></span><span>Loading index...</span>`;
+  }
   try {
     const resp = await fetch('/api/rankings/overview');
     const data = await resp.json();
-    const pill = document.getElementById('rankings-meta-pill');
     if (data.available && data.meta) {
       const m = data.meta;
       const q = data.active_quartiles || {};
-      pill.innerHTML = `<span class="dot"></span><span>SCImago ${escapeHtml(m.latest_sjr_year)} · ${Number(m.total_ranked_latest || 0).toLocaleString()} active</span>`;
+      if (pill) {
+        pill.innerHTML = `<span class="dot"></span><span>SCImago ${escapeHtml(m.latest_sjr_year)} · ${Number(m.total_ranked_latest || 0).toLocaleString()} active</span>`;
+      }
       const kActive = document.getElementById('kpi-active-venues');
       const kQ1 = document.getElementById('kpi-q1-venues');
       const kCore = document.getElementById('kpi-core-confs');
       if (kActive) kActive.textContent = Number(m.total_ranked_latest || 0).toLocaleString();
       if (kQ1) kQ1.textContent = Number(q.Q1 || 0).toLocaleString();
       if (kCore) kCore.textContent = Number(m.total_core_conferences || 0).toLocaleString();
-    } else {
+    } else if (pill) {
       pill.innerHTML = `<span class="dot"></span><span>Rankings DB not built</span>`;
     }
   } catch (err) {
+    if (pill) pill.innerHTML = `<span class="dot"></span><span>Index offline</span>`;
     console.error('Rankings overview load error:', err);
   }
 }
@@ -617,8 +788,12 @@ function renderDiscoverResults(data) {
 
   if (scopeEl) {
     const scopeParts = [];
-    if (candidatePoolCount > 0 && (data.has_post_filter || filteredCount !== displayedCount || candidatePoolCount !== displayedCount)) {
-      scopeParts.push(`${filteredCount.toLocaleString()} verified in ${candidatePoolCount.toLocaleString()} checked`);
+    if (candidatePoolCount > 0) {
+      if (data.has_post_filter || filteredCount !== candidatePoolCount) {
+        scopeParts.push(`${filteredCount.toLocaleString()} matched filters of ${candidatePoolCount.toLocaleString()} retrieved`);
+      } else if (candidatePoolCount !== displayedCount) {
+        scopeParts.push(`${candidatePoolCount.toLocaleString()} retrieved candidates`);
+      }
     }
     if (!data.error) {
       if (providerTotalIsFiltered) {
@@ -634,7 +809,7 @@ function renderDiscoverResults(data) {
 
   if (displayedCount > 0) {
     const pillsHtml = [
-      `<span class="text-[#5c5c5c] text-[11.5px]">Displayed page:</span>`,
+      `<span class="text-[#5c5c5c] text-[11.5px]">This page (${displayedCount}):</span>`,
       summary.q1 ? `<span class="status-pill"><span class="dot"></span>Q1: ${summary.q1}</span>` : '',
       summary.q2 ? `<span class="neutral-pill">Q2: ${summary.q2}</span>` : '',
       summary.q3 ? `<span class="px-2.5 h-6 inline-flex items-center rounded-full text-[11.5px] font-medium bg-[#fef9ec] text-[#854d0e] border border-[#ead7a3]">Q3: ${summary.q3}</span>` : '',
@@ -736,12 +911,13 @@ function renderPaperCard(item, idx) {
   const citesText = Number(p.cited_by_count || 0).toLocaleString();
   const velocityText = impact.citations_per_year !== undefined ? `${impact.citations_per_year}/yr` : '';
   const fwciText = p.fwci !== null && p.fwci !== undefined ? `${p.fwci}×` : '—';
+  const formattedCitPct = formatPercentile(p.citation_percentile, { short: true });
   const pctBadge = p.is_in_top_1_percent
     ? '<span class="text-[#1e40af] font-medium">Top 1%</span>'
     : p.is_in_top_10_percent
       ? '<span class="text-[#1e40af] font-medium">Top 10%</span>'
-      : p.citation_percentile
-        ? `<span>${p.citation_percentile}th pct</span>`
+      : formattedCitPct
+        ? `<span>${escapeHtml(formattedCitPct)}</span>`
         : '';
 
   const oaLabel = wos.is_diamond_oa ? 'Diamond OA' : p.is_oa ? `${(p.oa_status || 'Open').toUpperCase()} OA` : 'Subscription';
@@ -1006,7 +1182,7 @@ function openPaperQualityModal(idx) {
             ${scopus.is_indexed ? '<span class="status-pill !h-[20px] !text-[10.5px]"><span class="dot"></span>Active</span>' : '<span class="neutral-pill !h-[20px] !text-[10.5px]">Unlisted</span>'}
           </div>
           <div class="space-y-1.5 text-[12.5px] text-[#454545] tabular-nums flex-1">
-            <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Rank</span><span class="font-medium text-[#141314]">${scopus.rank ? `#${scopus.rank.toLocaleString()} (${scopus.percentile}th pct)` : 'N/A'}</span></div>
+            <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Rank</span><span class="font-medium text-[#141314]">${scopus.rank ? `#${scopus.rank.toLocaleString()}${formatPercentile(scopus.percentile, { short: true }) ? ` (${escapeHtml(formatPercentile(scopus.percentile, { short: true }))})` : ''}` : 'N/A'}</span></div>
             <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">2-yr cit/doc</span><span class="text-[#141314]">${scopus.citations_doc_2years ?? 'N/A'}</span></div>
             ${scopus.citescore_official ? `<div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">CiteScore</span><span class="font-medium text-[#141314]">${scopus.citescore_official}</span></div>` : `<div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">3-yr density</span><span class="text-[#141314]">${scopus.three_year_citation_density ?? 'N/A'}</span></div>`}
           </div>
@@ -1034,7 +1210,7 @@ function openPaperQualityModal(idx) {
           <div class="space-y-1.5 text-[12.5px] text-[#454545] tabular-nums flex-1">
             <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Citations</span><span class="font-medium text-[#141314]">${Number(p.cited_by_count || 0).toLocaleString()}</span></div>
             <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">Velocity</span><span class="text-[#141314]">${Number(impact.citations_per_year ?? 0).toLocaleString()}/yr</span></div>
-            <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">FWCI / pct</span><span class="text-[#141314]">${p.fwci ?? 'N/A'} · ${p.citation_percentile ? p.citation_percentile + '%' : 'N/A'}</span></div>
+            <div class="flex justify-between gap-2"><span class="text-[#5c5c5c]">FWCI / pct</span><span class="text-[#141314]">${p.fwci ?? 'N/A'} · ${escapeHtml(formatPercentile(p.citation_percentile, { short: true }) || 'N/A')}</span></div>
           </div>
           <a href="${escapeAttr(wos.verification_link || 'https://mjl.clarivate.com/')}" target="_blank" rel="noopener noreferrer" class="text-[12px] font-medium text-[#141314] hover:underline underline-offset-4">Check Clarivate MJL →</a>
         </div>
@@ -1118,7 +1294,7 @@ async function inspectVenueModal(title, issn, sourceId) {
           <div class="framed-panel p-4">
             <div class="text-[12px] text-[#5c5c5c]">Global SJR rank</div>
             <div class="font-display text-[24px] font-medium text-[#141314] mt-1">${scopus.rank ? `#${scopus.rank.toLocaleString()}` : '—'}</div>
-            <div class="text-[11px] text-[#5c5c5c] mt-0.5">${scopus.percentile ? `${scopus.percentile}th percentile` : ''}</div>
+            <div class="text-[11px] text-[#5c5c5c] mt-0.5">${escapeHtml(formatPercentile(scopus.percentile))}</div>
           </div>
           <div class="framed-panel p-4">
             <div class="text-[12px] text-[#5c5c5c]">SJR / H-index</div>
@@ -1267,7 +1443,7 @@ async function loadVenues(offset = 0) {
         <tr class="hover:bg-[#fafafb] transition cursor-pointer" onclick="inspectVenueModal('${escapeAttr(v.title)}', '${escapeAttr(v.issn)}', '${escapeAttr(v.source_id)}')">
           <td class="py-3.5 px-4 whitespace-nowrap">
             <div class="font-medium text-[#141314]">${v.rank ? `#${v.rank.toLocaleString()}` : '—'}</div>
-            ${v.percentile ? `<div class="text-[11px] text-[#5c5c5c]">${v.percentile}th pct</div>` : ''}
+            ${formatPercentile(v.percentile, { short: true }) ? `<div class="text-[11px] text-[#5c5c5c]">${escapeHtml(formatPercentile(v.percentile, { short: true }))}</div>` : ''}
           </td>
           <td class="py-3.5 px-4">
             <div class="font-medium text-[#141314] leading-snug">${escapeHtml(v.title)}</div>
@@ -1365,6 +1541,12 @@ function clearSelectedFile(e) {
 }
 
 async function startEvaluation() {
+  if (!authState.token) {
+    pendingAuthCallback = () => startEvaluation();
+    openAuthModal('login', 'Sign in to upload and evaluate research papers.');
+    return;
+  }
+
   const evalBtn = document.getElementById('evaluate-btn');
   const evalBtnText = document.getElementById('evaluate-btn-text');
   const loadingIndicator = document.getElementById('loading-indicator');
@@ -1397,8 +1579,10 @@ async function startEvaluation() {
 
   if (fileToUpload && fileToUpload.type.startsWith('image/')) {
     try {
+      loadingSubtext.textContent = 'Loading OCR engine...';
+      const TesseractLib = await ensureTesseractLoaded();
       loadingSubtext.textContent = 'Scanning screenshot via Optical Character Recognition...';
-      const ocrResult = await Tesseract.recognize(fileToUpload, 'eng', {
+      const ocrResult = await TesseractLib.recognize(fileToUpload, 'eng', {
         logger: (m) => {
           if (m.status === 'recognizing text') {
             loadingSubtext.textContent = `OCR in progress: ${Math.round(m.progress * 100)}%`;
@@ -1460,8 +1644,9 @@ function renderEvaluationReport(data) {
   document.getElementById('scopus-status-pill').textContent = scopus.is_indexed ? 'INDEXED' : (scopus.discontinued ? 'ENDED' : 'NOT LISTED');
   document.getElementById('scopus-status-pill').className = scopus.is_indexed ? 'status-pill' : 'neutral-pill';
   document.getElementById('scopus-status-text').textContent = scopus.status || 'N/A';
+  const evalPctShort = formatPercentile(scopus.percentile, { short: true });
   document.getElementById('scopus-rank-text').textContent = scopus.rank
-    ? `#${scopus.rank.toLocaleString()} / ${Number(scopus.total_ranked || 32193).toLocaleString()} (${scopus.percentile}th pct)`
+    ? `#${scopus.rank.toLocaleString()} / ${Number(scopus.total_ranked || 32193).toLocaleString()}${evalPctShort ? ` (${evalPctShort})` : ''}`
     : 'N/A';
   document.getElementById('scopus-citescore-text').textContent = scopus.citescore_official ?? scopus.citations_doc_2years ?? 'N/A';
   document.getElementById('scopus-id-text').textContent = scopus.source_id ? `#${scopus.source_id}` : 'Search by venue';
@@ -1519,6 +1704,7 @@ function renderExtractionProvenance(details) {
   const methodPill = document.getElementById('extraction-method-pill');
   const box = document.getElementById('extraction-provenance-box');
   const grid = document.getElementById('extraction-slots-grid');
+  const limStatusBox = document.getElementById('extraction-limitations-status');
   const evDetails = document.getElementById('extraction-evidence-details');
   const evSummary = document.getElementById('extraction-evidence-summary');
   const evList = document.getElementById('extraction-evidence-list');
@@ -1529,6 +1715,10 @@ function renderExtractionProvenance(details) {
     if (methodPill) methodPill.classList.add('hidden');
     box.classList.add('hidden');
     grid.innerHTML = '';
+    if (limStatusBox) {
+      limStatusBox.classList.add('hidden');
+      limStatusBox.innerHTML = '';
+    }
     if (evList) evList.innerHTML = '';
     return;
   }
@@ -1580,6 +1770,36 @@ function renderExtractionProvenance(details) {
     grid.innerHTML = '<div class="md:col-span-2 text-[12px] text-[#5c5c5c]">No explicit structured methodology sub-fields detected in the provided text.</div>';
   }
 
+  const limDetails = details.limitations_details || null;
+  if (limStatusBox && limDetails) {
+    const statusLabels = {
+      author_reported: 'Author-reported limitations verified',
+      author_and_inferred: 'Author-reported limitations + AI-inferred observations',
+      inferred_only: 'No author-reported limitations · AI-inferred observations only',
+      none_reported: 'No explicit limitations reported in the available source',
+      source_unavailable: 'Source text unavailable (metadata only)',
+    };
+    const badgeClass = (limDetails.status === 'author_reported' || limDetails.status === 'author_and_inferred')
+      ? 'status-pill !h-[20px] !text-[10.5px]'
+      : 'neutral-pill !h-[20px] !text-[10.5px]';
+    const blocks = [
+      `<div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-[11px] font-medium text-[#5c5c5c]">Limitations provenance</span>
+        <span class="${badgeClass}">${escapeHtml(statusLabels[limDetails.status] || 'Checked')}</span>
+      </div>`,
+    ];
+    if (limDetails.author_reported) {
+      blocks.push(`<div class="text-[12px] text-[#141314] leading-snug"><strong class="font-medium">Author-reported:</strong> ${escapeHtml(limDetails.author_reported)}</div>`);
+    }
+    if (limDetails.inferred_observations) {
+      blocks.push(`<div class="text-[12px] text-[#454545] leading-snug"><strong class="font-medium text-[#854d0e]">AI-inferred observations:</strong> ${escapeHtml(limDetails.inferred_observations)}</div>`);
+    }
+    limStatusBox.innerHTML = blocks.join('');
+    limStatusBox.classList.remove('hidden');
+  } else if (limStatusBox) {
+    limStatusBox.classList.add('hidden');
+  }
+
   const evidence = details.evidence || [];
   if (evDetails && evList && evSummary && evidence.length) {
     evSummary.textContent = `Supporting source passages & references (${evidence.length})`;
@@ -1588,10 +1808,18 @@ function renderExtractionProvenance(details) {
       if (ev.section) refParts.push(ev.section);
       if (ev.page) refParts.push(`p. ${ev.page}`);
       const refText = refParts.join(' · ');
+      const sourceTag = ev.source_type === 'inferred'
+        ? '<span class="px-2 h-[18px] inline-flex items-center rounded-full text-[10px] font-medium bg-[#fef9ec] text-[#854d0e] border border-[#ead7a3]">AI-inferred</span>'
+        : ev.source_type === 'author_reported'
+          ? '<span class="status-pill !h-[18px] !px-2 !text-[10px]">Author-reported</span>'
+          : '';
       return `
         <div class="rounded-lg bg-[#fcfcfd] border border-[#e8e8ea] px-3 py-2 space-y-1">
           <div class="flex items-center justify-between gap-2 text-[11px]">
-            <span class="neutral-pill !h-[18px] !px-2 !text-[10.5px] capitalize">${escapeHtml(ev.field)}</span>
+            <div class="flex items-center gap-1.5">
+              <span class="neutral-pill !h-[18px] !px-2 !text-[10.5px] capitalize">${escapeHtml(ev.field)}</span>
+              ${sourceTag}
+            </div>
             ${refText ? `<span class="text-[#5c5c5c] tabular-nums">${escapeHtml(refText)}</span>` : ''}
           </div>
           <p class="text-[11.5px] text-[#454545] leading-relaxed">“${escapeHtml(ev.quote)}”</p>
@@ -1652,10 +1880,17 @@ async function approveAndAddToTable() {
 
   if (!authState.token) {
     pendingAuthCallback = () => approveAndAddToTable();
-    openAuthModal('login', 'Sign in to save this paper to your Literature Review.');
+    openAuthModal('login', 'Sign in to save this paper to your Literature Review table.');
     return;
   }
 
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    setSyncStatus('offline');
+    alert('You appear to be offline. Reconnect before saving to your Literature Review table.');
+    return;
+  }
+
+  setSyncStatus('syncing');
   try {
     const resp = await authFetch('/api/papers', {
       method: 'POST',
@@ -1665,13 +1900,14 @@ async function approveAndAddToTable() {
     const res = await resp.json();
     if (resp.status === 401) {
       pendingAuthCallback = () => approveAndAddToTable();
-      openAuthModal('login', res.detail || 'Session expired. Sign in to save.');
+      openAuthModal('login', res.detail || 'Session expired. Sign in to save this paper.');
       return;
     }
     if (!resp.ok || !res.success) {
       throw new Error(res.detail || 'Failed to save paper');
     }
     if (res.success) {
+      setSyncStatus('synced', { timestamp: new Date() });
       alert('Paper successfully approved and added to your literature review table!');
       document.getElementById('evaluation-report-card').classList.add('hidden');
       clearSelectedFile();
@@ -1681,10 +1917,11 @@ async function approveAndAddToTable() {
       if (rawGroupId && activeGroupFilter !== 'all' && String(activeGroupFilter) !== String(rawGroupId)) {
         activeGroupFilter = String(rawGroupId);
       }
-      await loadGroups();
+      await Promise.all([loadGroups(), loadWorkspacePlan()]);
       switchTab('table');
     }
   } catch (err) {
+    setSyncStatus('failed', { error: err.message });
     alert(`Failed to add paper: ${err.message}`);
   }
 }
@@ -1867,7 +2104,7 @@ async function submitGroupForm(e) {
     const savedGroup = data.group;
     const afterTarget = groupModalAfterSaveTarget;
     closeGroupModal();
-    await loadGroups();
+    await Promise.all([loadGroups(), loadWorkspacePlan()]);
     if (afterTarget === 'evaluator' && savedGroup) {
       populateEvaluatorGroupSelect(String(savedGroup.id));
     } else if (!isEdit && savedGroup && !document.getElementById('tab-table').classList.contains('hidden')) {
@@ -1896,6 +2133,12 @@ async function deleteActiveGroup() {
   if (!confirm(`Delete the "${activeGroup.name}" group? Any papers inside it will remain in your review table under Ungrouped.`)) {
     return;
   }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    setSyncStatus('offline');
+    alert('You appear to be offline. Reconnect before deleting this group.');
+    return;
+  }
+  setSyncStatus('syncing');
   try {
     const resp = await authFetch(`/api/groups/${activeGroup.id}`, { method: 'DELETE' });
     const data = await resp.json();
@@ -1906,10 +2149,12 @@ async function deleteActiveGroup() {
     if (!resp.ok || !data.success) {
       throw new Error(data.detail || 'Failed to delete group');
     }
+    setSyncStatus('synced', { timestamp: new Date() });
     activeGroupFilter = 'all';
     await loadGroups();
     await loadPapers(document.getElementById('table-search-input')?.value.trim() || '');
   } catch (err) {
+    setSyncStatus('failed', { error: err.message });
     alert(`Failed to delete group: ${err.message}`);
   }
 }
@@ -1919,7 +2164,14 @@ async function assignPaperGroup(paperId, rawGroupId) {
     openAuthModal('login', 'Sign in to organize papers into groups.');
     return;
   }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    setSyncStatus('offline');
+    alert('You appear to be offline. Reconnect before moving papers.');
+    loadPapers(document.getElementById('table-search-input')?.value.trim() || '');
+    return;
+  }
   const groupId = rawGroupId ? Number(rawGroupId) : null;
+  setSyncStatus('syncing');
   try {
     const resp = await authFetch(`/api/papers/${paperId}`, {
       method: 'PUT',
@@ -1934,20 +2186,29 @@ async function assignPaperGroup(paperId, rawGroupId) {
     if (!resp.ok || !data.success) {
       throw new Error(data.detail || 'Failed to update paper group');
     }
+    setSyncStatus('synced', { timestamp: new Date() });
     await loadGroups();
     await loadPapers(document.getElementById('table-search-input')?.value.trim() || '');
   } catch (err) {
+    setSyncStatus('failed', { error: err.message });
     alert(`Could not move paper: ${err.message}`);
-    loadPapers(document.getElementById('table-search-input')?.value.trim() || '');
+    renderLiteratureTable(papersCache);
   }
 }
 
 async function loadPapers(search = '') {
   if (!authState.token) {
     papersCache = [];
+    setSyncStatus('unauthenticated', { timestamp: null, error: '' });
     renderLiteratureTable([]);
     return;
   }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    setSyncStatus('offline');
+    renderLiteratureTable(papersCache);
+    return;
+  }
+  setSyncStatus('syncing');
   try {
     const params = new URLSearchParams();
     if (search) params.set('search', search);
@@ -1959,15 +2220,31 @@ async function loadPapers(search = '') {
     const qs = params.toString();
     const url = qs ? `/api/papers?${qs}` : '/api/papers';
     const resp = await authFetch(url);
-    if (!resp.ok) {
+    if (resp.status === 401) {
       papersCache = [];
       renderLiteratureTable([]);
       return;
     }
+    if (!resp.ok) {
+      setSyncStatus('failed', { error: `HTTP ${resp.status}` });
+      renderLiteratureTable(papersCache);
+      return;
+    }
     const data = await resp.json();
     papersCache = data.papers || [];
+    const availableIds = new Set(papersCache.map((p) => Number(p.id)));
+    Array.from(selectedCompareIds).forEach((id) => {
+      if (!availableIds.has(Number(id))) selectedCompareIds.delete(id);
+    });
+    updateCompareButton();
+    setSyncStatus('synced', { timestamp: new Date() });
     renderLiteratureTable(papersCache);
   } catch (e) {
+    setSyncStatus(
+      typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'failed',
+      { error: e.message || 'Network error' }
+    );
+    renderLiteratureTable(papersCache);
     console.error('Error loading papers:', e);
   }
 }
@@ -1976,7 +2253,6 @@ function renderLiteratureTable(papers) {
   const tbody = document.getElementById('literature-table-body');
   const countBadge = document.getElementById('nav-count-badge');
   const rowCount = document.getElementById('table-row-count');
-  const lastSync = document.getElementById('last-sync-time');
   const kSaved = document.getElementById('kpi-saved-papers');
   const homeSaved = document.getElementById('home-saved-papers');
 
@@ -1992,7 +2268,7 @@ function renderLiteratureTable(papers) {
   } else {
     rowCount.textContent = `${papers.length} paper${papers.length === 1 ? '' : 's'}`;
   }
-  lastSync.textContent = `Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  renderSyncStatus();
 
   if (homeSaved && (activeGroupFilter === 'all' || !authState.token)) {
     if (!authState.token) {
@@ -2032,9 +2308,10 @@ function renderLiteratureTable(papers) {
   }
 
   if (!authState.token) {
+    updateCompareButton();
     tbody.innerHTML = `
       <tr>
-        <td colspan="12" class="text-center py-14 text-[#5c5c5c] text-sm space-y-3">
+        <td colspan="13" class="text-center py-14 text-[#5c5c5c] text-sm space-y-3">
           <p class="font-medium text-[#141314]">Sign in to view and manage your Literature Review table</p>
           <div>
             <button type="button" onclick="openAuthModal('login')" class="btn-pill-primary !h-9 !px-5 !text-xs">Sign in / Create account</button>
@@ -2047,6 +2324,7 @@ function renderLiteratureTable(papers) {
   }
 
   if (papers.length === 0) {
+    updateCompareButton();
     const emptyTitle = activeGroup
       ? `No papers in "${escapeHtml(activeGroup.name)}" yet`
       : activeGroupFilter === 'ungrouped'
@@ -2054,7 +2332,7 @@ function renderLiteratureTable(papers) {
         : 'No papers in the literature review table yet';
     tbody.innerHTML = `
       <tr>
-        <td colspan="12" class="text-center py-14 text-[#5c5c5c] text-sm">
+        <td colspan="13" class="text-center py-14 text-[#5c5c5c] text-sm">
           <p class="font-medium text-[#141314]">${emptyTitle}</p>
           <button type="button" onclick="switchTab('discover')" class="text-xs text-[#1e40af] hover:underline mt-2">Search and add research papers →</button>
         </td>
@@ -2064,11 +2342,20 @@ function renderLiteratureTable(papers) {
     return;
   }
 
+  const selectAllEl = document.getElementById('compare-select-all');
+  if (selectAllEl) {
+    selectAllEl.checked = papers.length > 0 && papers.every((p) => selectedCompareIds.has(Number(p.id)));
+  }
+
   tbody.innerHTML = papers.map((p, index) => {
     const quartile = p.scimago_quartile || '—';
     const qColor = getQuartileBadgeClass(quartile, null, false);
+    const isChecked = selectedCompareIds.has(Number(p.id));
     return `
       <tr class="hover:bg-[#fafafb] transition">
+        <td class="py-3.5 px-2.5 text-center">
+          <input type="checkbox" ${isChecked ? 'checked' : ''} onchange="toggleCompareSelection(${p.id}, this.checked)" aria-label="Select ${escapeAttr(p.title)} to compare">
+        </td>
         <td class="py-3.5 px-3.5 text-center text-[#5c5c5c]">${index + 1}</td>
         <td class="py-3.5 px-3.5 max-w-[260px]">
           <div class="font-medium text-[#141314] line-clamp-2 leading-snug" title="${escapeHtml(p.title)}">${escapeHtml(p.title)}</div>
@@ -2188,10 +2475,16 @@ function closeModal() {
 
 async function deletePaperRow(paperId) {
   if (!authState.token) {
-    openAuthModal('login', 'Sign in to manage your Literature Review.');
+    openAuthModal('login', 'Sign in to view and manage your Literature Review.');
     return;
   }
   if (!confirm('Are you sure you want to remove this paper from the literature review table?')) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    setSyncStatus('offline');
+    alert('You appear to be offline. Reconnect before removing papers.');
+    return;
+  }
+  setSyncStatus('syncing');
   try {
     const resp = await authFetch(`/api/papers/${paperId}`, { method: 'DELETE' });
     const res = await resp.json();
@@ -2199,13 +2492,19 @@ async function deletePaperRow(paperId) {
       openAuthModal('login', res.detail || 'Session expired. Please sign in.');
       return;
     }
-    if (res.success) {
-      await Promise.all([
-        loadGroups(),
-        loadPapers(document.getElementById('table-search-input')?.value.trim() || ''),
-      ]);
+    if (!resp.ok || !res.success) {
+      throw new Error(res.detail || 'Failed to delete paper');
     }
+    selectedCompareIds.delete(Number(paperId));
+    updateCompareButton();
+    setSyncStatus('synced', { timestamp: new Date() });
+    await Promise.all([
+      loadGroups(),
+      loadPapers(document.getElementById('table-search-input')?.value.trim() || ''),
+      loadWorkspacePlan(),
+    ]);
   } catch (err) {
+    setSyncStatus('failed', { error: err.message });
     alert(`Failed to delete: ${err.message}`);
   }
 }
@@ -2269,7 +2568,7 @@ async function loadSettings() {
 async function saveSettings() {
   if (!authState.token) {
     pendingAuthCallback = () => saveSettings();
-    openAuthModal('login', 'Sign in to save API settings.');
+    openAuthModal('login', 'Sign in to manage your API keys and export settings.');
     return;
   }
   const geminiKey = document.getElementById('settings-gemini-key').value;
@@ -2316,6 +2615,7 @@ function openManualAddModal() {
       result: '',
       limitations: '',
       relevance: '',
+      extraction_details: null,
     },
     evaluation: {
       scopus: { status: 'Manually Added', is_indexed: false, citescore_approx: null },
@@ -2328,6 +2628,246 @@ function openManualAddModal() {
   };
   renderEvaluationReport(currentEvaluatedData);
   switchTab('evaluator');
+}
+
+// =========================================================================
+// WORKSPACE PLAN, PAPER COMPARISON & DIRECTORY DEEP LINKS
+// =========================================================================
+
+async function loadWorkspacePlan() {
+  if (!authState.token) {
+    workspacePlanState = null;
+    renderWorkspacePlan();
+    return;
+  }
+  try {
+    const resp = await authFetch('/api/workspace/plan');
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (data && data.success) {
+      workspacePlanState = data;
+      renderWorkspacePlan();
+    }
+  } catch (_) {
+    // Non-blocking status indicator
+  }
+}
+
+function renderWorkspacePlan() {
+  const badgeEl = document.getElementById('workspace-plan-badge');
+  const upgradeBtn = document.getElementById('workspace-upgrade-btn');
+  if (!badgeEl || !upgradeBtn) return;
+
+  if (!authState.token || !workspacePlanState || !workspacePlanState.plan) {
+    badgeEl.classList.add('hidden');
+    upgradeBtn.classList.add('hidden');
+    return;
+  }
+
+  const plan = workspacePlanState.plan;
+  const usage = workspacePlanState.usage || {};
+  const isPro = plan.id === 'pro';
+  const maxPapersLabel = plan.max_papers ? `/${plan.max_papers}` : '';
+  const maxProjectsLabel = plan.max_projects ? `/${plan.max_projects}` : '';
+
+  badgeEl.textContent = isPro
+    ? `Pro · ${usage.papers_used ?? 0} papers · ${usage.projects_used ?? 0} projects`
+    : `Free · ${usage.papers_used ?? 0}${maxPapersLabel} papers · ${usage.projects_used ?? 0}${maxProjectsLabel} projects`;
+  badgeEl.classList.remove('hidden');
+
+  upgradeBtn.textContent = isPro ? 'Manage plan (Free)' : 'Upgrade to Pro';
+  upgradeBtn.classList.remove('hidden');
+}
+
+async function toggleWorkspacePlan() {
+  if (!authState.token) {
+    openAuthModal('login', 'Sign in to manage your workspace plan.');
+    return;
+  }
+  const currentPlan = workspacePlanState?.plan?.id || authState.user?.plan || 'free';
+  const targetPlan = currentPlan === 'pro' ? 'free' : 'pro';
+  try {
+    const resp = await authFetch('/api/workspace/plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plan: targetPlan }),
+    });
+    const data = await resp.json();
+    if (resp.status === 401) {
+      openAuthModal('login', data.detail || 'Session expired. Please sign in.');
+      return;
+    }
+    if (!resp.ok || !data.success) {
+      throw new Error(data.detail || 'Could not update workspace plan');
+    }
+    if (data.user) {
+      setAuthSession(authState.token, data.user);
+    }
+    workspacePlanState = {
+      success: true,
+      plan: data.plan,
+      usage: data.usage,
+      available_plans: workspacePlanState?.available_plans || null,
+    };
+    renderWorkspacePlan();
+  } catch (err) {
+    alert(`Plan update failed: ${err.message}`);
+  }
+}
+
+function updateCompareButton() {
+  const btn = document.getElementById('compare-selected-btn');
+  if (!btn) return;
+  const count = selectedCompareIds.size;
+  btn.textContent = `Compare (${count})`;
+  btn.disabled = count < 2 || count > 4;
+}
+
+function toggleCompareSelection(paperId, checked) {
+  const idNum = Number(paperId);
+  if (checked) {
+    if (selectedCompareIds.size >= 4) {
+      alert('You can compare up to 4 papers at a time.');
+      renderLiteratureTable(papersCache);
+      return;
+    }
+    selectedCompareIds.add(idNum);
+  } else {
+    selectedCompareIds.delete(idNum);
+  }
+  const selectAllEl = document.getElementById('compare-select-all');
+  if (selectAllEl) {
+    selectAllEl.checked = papersCache.length > 0 && papersCache.every((p) => selectedCompareIds.has(Number(p.id)));
+  }
+  updateCompareButton();
+}
+
+function toggleSelectAllCompare(checked) {
+  selectedCompareIds.clear();
+  if (checked) {
+    const slice = papersCache.slice(0, 4);
+    slice.forEach((p) => selectedCompareIds.add(Number(p.id)));
+    if (papersCache.length > 4) {
+      alert('Selected the first 4 visible papers (up to 4 papers can be compared side by side).');
+    }
+  }
+  renderLiteratureTable(papersCache);
+  updateCompareButton();
+}
+
+async function openCompareSelectedModal() {
+  if (!authState.token) {
+    openAuthModal('login', 'Sign in to compare saved papers side by side.');
+    return;
+  }
+  const ids = Array.from(selectedCompareIds);
+  if (ids.length < 2 || ids.length > 4) {
+    alert('Select between 2 and 4 papers to compare side by side.');
+    return;
+  }
+
+  try {
+    const resp = await authFetch('/api/papers/compare', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paper_ids: ids }),
+    });
+    const data = await resp.json();
+    if (resp.status === 401) {
+      openAuthModal('login', data.detail || 'Session expired. Please sign in.');
+      return;
+    }
+    if (!resp.ok || !data.success) {
+      throw new Error(data.detail || 'Failed to compare papers');
+    }
+    const compared = data.papers || [];
+    const titleEl = document.getElementById('modal-title');
+    const contentEl = document.getElementById('modal-content');
+    const modalEl = document.getElementById('details-modal');
+    if (!titleEl || !contentEl || !modalEl) return;
+
+    titleEl.textContent = `Compare ${compared.length} Research Papers`;
+    const rows = [
+      { label: 'Venue & Quartile', key: (p) => `${p.journal || 'Unknown'}${p.year ? ` (${p.year})` : ''} · ${p.scimago_quartile || 'Unranked'}` },
+      { label: 'Topic Group', key: (p) => p.group_name || 'Ungrouped' },
+      { label: 'Methodology', key: (p) => p.methodology || 'Not recorded' },
+      { label: 'Results', key: (p) => p.result || 'Not recorded' },
+      { label: 'Limitations', key: (p) => p.limitations || 'Not explicitly reported in the available source.' },
+      { label: 'Relevance', key: (p) => p.relevance || 'Not recorded' },
+    ];
+
+    contentEl.innerHTML = `
+      <div class="space-y-4 text-[13px]">
+        <div class="grid grid-cols-1 md:grid-cols-${Math.min(compared.length, 4)} gap-3">
+          ${compared.map((p) => `
+            <div class="bg-[#f4f3f4] rounded-2xl p-3.5 space-y-1">
+              <div class="font-medium text-[#141314] leading-snug">${escapeHtml(p.title)}</div>
+              <div class="text-[11.5px] text-[#5c5c5c]">${escapeHtml(p.author || 'Unknown authors')}</div>
+              ${p.doi ? `<a href="https://doi.org/${encodeURIComponent(p.doi)}" target="_blank" rel="noopener noreferrer" class="text-[11px] text-[#1e40af] hover:underline block truncate">${escapeHtml(p.doi)}</a>` : ''}
+            </div>
+          `).join('')}
+        </div>
+        <div class="space-y-3">
+          ${rows.map((row) => `
+            <div class="framed-panel overflow-hidden">
+              <div class="framed-head"><span>${escapeHtml(row.label)}</span></div>
+              <div class="p-4 grid grid-cols-1 md:grid-cols-${Math.min(compared.length, 4)} gap-4">
+                ${compared.map((p) => `
+                  <div class="space-y-1">
+                    <div class="text-[11px] font-medium text-[#5c5c5c] line-clamp-1">${escapeHtml(p.title)}</div>
+                    <div class="text-[12.5px] text-[#454545] leading-relaxed">${escapeHtml(row.key(p))}</div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+    modalEl.classList.remove('hidden');
+    if (typeof lucide !== 'undefined' && lucide.createIcons) lucide.createIcons();
+  } catch (err) {
+    alert(`Compare failed: ${err.message}`);
+  }
+}
+
+function handleInitialUrlParams() {
+  try {
+    if (typeof window === 'undefined' || !window.location || !window.location.search) return;
+    const params = new URLSearchParams(window.location.search);
+    const tab = (params.get('tab') || '').trim();
+    const doi = (params.get('doi') || '').trim();
+    const q = (params.get('q') || '').trim();
+
+    if (tab && ['discover', 'venues', 'evaluator', 'table', 'settings'].includes(tab)) {
+      switchTab(tab);
+    }
+
+    if (doi) {
+      switchTab('evaluator');
+      setInputMode('doi');
+      const doiEl = document.getElementById('doi-input');
+      if (doiEl) doiEl.value = doi;
+      if (authState.token) {
+        startEvaluation();
+      } else {
+        pendingAuthCallback = () => startEvaluation();
+        openAuthModal('login', 'Sign in to upload and evaluate research papers.');
+      }
+      return;
+    }
+
+    if (q) {
+      switchTab('discover');
+      const qEl = document.getElementById('discover-query-input');
+      if (qEl) {
+        qEl.value = q;
+        searchPapers(true);
+      }
+    }
+  } catch (_) {
+    // Ignore URL parse errors in non-browser harnesses
+  }
 }
 
 function escapeHtml(text) {

@@ -5,6 +5,8 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 CONFIG_FILE = BASE_DIR / "config.json"
 
+_CONFIG_CACHE: dict = {"key": None, "value": None}
+
 DEFAULT_CONFIG = {
     "gemini_api_key": os.getenv("GEMINI_API_KEY", ""),
     "elsevier_api_key": os.getenv("ELSEVIER_API_KEY", ""),
@@ -18,7 +20,24 @@ DEFAULT_CONFIG = {
 }
 
 
+def _config_cache_key() -> tuple:
+    try:
+        mtime = CONFIG_FILE.stat().st_mtime if CONFIG_FILE.exists() else None
+    except OSError:
+        mtime = None
+    return (str(CONFIG_FILE), mtime, (os.getenv("DATABASE_URL") or "").strip())
+
+
+def invalidate_config_cache():
+    _CONFIG_CACHE["key"] = None
+    _CONFIG_CACHE["value"] = None
+
+
 def load_config() -> dict:
+    key = _config_cache_key()
+    if _CONFIG_CACHE["key"] == key and _CONFIG_CACHE["value"] is not None:
+        return dict(_CONFIG_CACHE["value"])
+
     cfg = DEFAULT_CONFIG.copy()
     if CONFIG_FILE.exists():
         try:
@@ -40,6 +59,8 @@ def load_config() -> dict:
                         cfg[k] = v
     except Exception:
         pass
+    _CONFIG_CACHE["key"] = _config_cache_key()
+    _CONFIG_CACHE["value"] = dict(cfg)
     return cfg
 
 
@@ -55,4 +76,5 @@ def save_config(updates: dict) -> dict:
             set_meta_value("config_json", json.dumps(cfg))
     except Exception:
         pass
+    invalidate_config_cache()
     return cfg
