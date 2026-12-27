@@ -739,33 +739,33 @@ def render_directory_home_html(base_url: str, query: str = "") -> str:
     body = f"""
     <section class="grid grid-cols-1 lg:grid-cols-[1.1fr_0.9fr] gap-10 items-center">
       <div class="space-y-5">
-        <span class="status-pill"><span class="dot"></span>Free Public Research Directory</span>
+        <span class="status-pill"><span class="dot"></span>Open Entry to the ReFlow Research Workflow</span>
         <h1 class="font-display text-[44px] sm:text-[56px] font-medium text-[#141314] leading-[1.03] tracking-[-0.03em]">
-          Explore research categories, curated collections &amp; paper metadata
+          Start with verified papers, finish in one research workflow
         </h1>
         <p class="text-[16.5px] text-[#454545] leading-[1.55] max-w-[54ch]">
-          Browse verified SCImago quartiles, CORE conference tiers, and public paper records for free — then move seamlessly into your private ReFlow workspace for automated methodology extraction, paper comparison, and structured literature review matrices.
+          ReFlow is more than a paper lookup index. Browse curated disciplines, collections, and SCImago/CORE-verified metadata publicly — then send any paper straight into your workspace to extract methodologies and limitations, compare studies side by side, and export structured review matrices.
         </p>
         <form action="/directory" method="get" class="search-strip">
-          <input type="text" name="q" value="{_esc(query)}" class="search-bare" placeholder="Search public research papers, topics, or DOIs..." />
-          <button type="submit" class="btn-pill-primary !h-10 !px-6 !text-[13.5px]">Search Directory</button>
+          <input type="text" name="q" value="{_esc(query)}" class="search-bare" placeholder="Browse topics, collections, or DOIs to start your workflow..." />
+          <button type="submit" class="btn-pill-primary !h-10 !px-6 !text-[13.5px]">Browse Directory</button>
         </form>
       </div>
 
       <div class="inset-stage space-y-4">
-        <h2 class="font-display text-[20px] font-medium text-[#141314]">Public Directory vs. Private SaaS Workspace</h2>
+        <h2 class="font-display text-[20px] font-medium text-[#141314]">Public Entry Directory vs. Complete Research Workflow</h2>
         <div class="framed-panel divide-y divide-[#ececef] text-[13px]">
           <div class="p-3.5 grid grid-cols-2 gap-4 bg-[#fafafb] font-medium text-[#5c5c5c]">
-            <span>Public Directory (Free)</span>
-            <span>Private Workspace (Free &amp; Pro)</span>
+            <span>Public Directory (Free Entry)</span>
+            <span>Private Workflow (Free &amp; Pro)</span>
           </div>
-          <div class="p-3.5 grid grid-cols-2 gap-4"><span>Searchable research papers</span><span class="font-medium text-[#141314]">Personal research projects</span></div>
-          <div class="p-3.5 grid grid-cols-2 gap-4"><span>Research categories &amp; rankings</span><span class="font-medium text-[#141314]">Automated methodology extraction</span></div>
-          <div class="p-3.5 grid grid-cols-2 gap-4"><span>Curated topic collections</span><span class="font-medium text-[#141314]">9-column literature review matrices</span></div>
+          <div class="p-3.5 grid grid-cols-2 gap-4"><span>Curated topic &amp; paper index</span><span class="font-medium text-[#141314]">Topic-grouped research projects</span></div>
+          <div class="p-3.5 grid grid-cols-2 gap-4"><span>SCImago &amp; CORE tier snapshots</span><span class="font-medium text-[#141314]">Evidence-backed method extraction</span></div>
+          <div class="p-3.5 grid grid-cols-2 gap-4"><span>Curated reading collections</span><span class="font-medium text-[#141314]">9-column synthesis &amp; matrix exports</span></div>
           <div class="p-3.5 grid grid-cols-2 gap-4"><span>Public paper &amp; venue metadata</span><span class="font-medium text-[#141314]">Side-by-side paper comparison</span></div>
         </div>
         <div class="flex flex-wrap gap-2">
-          <a href="/" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Launch Private Workspace</a>
+          <a href="/" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Start Research Workflow</a>
           <a href="/landing.html#pricing" class="btn-pill-secondary !h-9 !px-4 !text-[13px]">Compare Free &amp; Pro</a>
         </div>
       </div>
@@ -802,16 +802,16 @@ def render_directory_home_html(base_url: str, query: str = "") -> str:
     </section>
     """
     return _render_directory_shell(
-        title="Public Research Directory — Categories, Collections & Paper Metadata | ReFlow",
-        description="Free public directory of searchable research papers, academic categories, curated collections, and verified SCImago/Scopus metadata.",
+        title="ReFlow Research Directory — Entry Point to the Complete Research Workflow",
+        description="Browse academic categories, curated collections, and venue-verified paper metadata before moving into ReFlow's complete extraction, comparison, and literature review workflow.",
         canonical_url=f"{base}/directory",
         body_html=body,
         json_ld={
             "@context": "https://schema.org",
             "@type": "CollectionPage",
-            "name": "ReFlow Public Research Directory",
+            "name": "ReFlow Research Directory & Workflow Entry",
             "url": f"{base}/directory",
-            "description": "Searchable research papers, academic categories, curated collections, and public paper metadata.",
+            "description": "Public research categories, curated collections, and verified metadata connecting directly to ReFlow's end-to-end literature review workflow.",
         },
     )
 
