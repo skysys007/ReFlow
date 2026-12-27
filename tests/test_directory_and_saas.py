@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -350,6 +351,105 @@ class DirectoryAndSaasTestCase(unittest.TestCase):
         landing_html = Path("static/landing.html").read_text(encoding="utf-8")
         for nav_label in ["/papers", "/topics", "/journals", "/conferences", "/collections", "₹0", "₹199", "₹499"]:
             self.assertIn(nav_label, landing_html)
+
+    def test_frontend_organized_dashboard_rendering(self):
+        js_check = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+function makeEl(id) {
+  const classes = new Set();
+  return {
+    id, value: '', checked: false, disabled: false, required: false,
+    textContent: '', innerHTML: '', attributes: {},
+    classList: {
+      add: (...c) => c.forEach(x => classes.add(x)),
+      remove: (...c) => c.forEach(x => classes.delete(x)),
+      toggle: (c, f) => { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+      contains: (c) => classes.has(c),
+    },
+    setAttribute: function(k, v) { this.attributes[k] = String(v); },
+    removeAttribute: function(k) { delete this.attributes[k]; },
+    addEventListener: () => {}, focus: () => {},
+  };
+}
+const elements = {};
+['dashboard-content', 'tab-dashboard', 'tab-dashboard-btn', 'review-groups-section',
+ 'review-groups-bar', 'field-group-id', 'literature-table-body', 'nav-count-badge',
+ 'table-row-count', 'kpi-saved-papers', 'home-saved-papers',
+ 'review-sync-pill', 'last-sync-time', 'compare-selected-btn', 'settings-plan-pill',
+ 'settings-subscription-body', 'workspace-plan-badge', 'workspace-upgrade-btn',
+ 'auth-header-controls'].forEach(id => { elements[id] = makeEl(id); });
+
+const context = {
+  console, Math, Date, Number, String, Array, Object, Set, JSON, Promise, URLSearchParams, Headers,
+  setTimeout: () => 0, clearTimeout: () => {}, alert: () => {}, confirm: () => true,
+  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  window: { location: { search: '' }, addEventListener: () => {} },
+  navigator: { onLine: true },
+  lucide: { createIcons: () => {} },
+  document: {
+    getElementById: (id) => elements[id] || null,
+    addEventListener: () => {},
+    documentElement: { classList: { contains: () => false, toggle: () => {} } },
+  },
+  fetch: async (url) => {
+    if (url.startsWith('/api/subscription')) {
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          success: true,
+          plan: {
+            id: 'student', name: 'Student', price_display: '₹199/month',
+            limits: { max_projects: 15, max_papers: 200, max_extractions_per_month: 75, max_analyses_per_month: 25, allow_comparison: true, allow_advanced_filters: true, allow_gap_identification: false }
+          },
+          subscription: { status: 'active', current_period_end: '2027-01-27T00:00:00Z' },
+          usage: { projects_used: 1, papers_used: 2, extractions_used: 4, analyses_used: 0, period_key: '2026-12' },
+          available_plans: [],
+        }),
+      };
+    }
+    if (url.startsWith('/api/groups')) {
+      return {
+        ok: true, status: 200,
+        json: async () => ({ success: true, groups: [{ id: 10, name: 'Clinical AI', description: 'Triage models', paper_count: 1 }], total_count: 2, ungrouped_count: 1 }),
+      };
+    }
+    if (url.startsWith('/api/papers')) {
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          papers: [
+            { id: 1, title: 'ICU Transformer', journal: 'Nature Medicine', year: '2025', doi: '10.1000/1', scimago_quartile: 'Q1', group_name: 'Clinical AI', tags: 'ml', limitations: 'Single hospital sample' },
+            { id: 2, title: 'Clinic Survey', journal: 'JMIR', year: '2024', doi: '', scimago_quartile: 'Q2', group_name: null, tags: '', limitations: 'Not explicitly reported in the available source.' },
+          ],
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  },
+};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync('static/js/app.js', 'utf8'), context);
+
+(async () => {
+  context.setAuthSession('tok_test', { id: 1, name: 'Dr. Priya', email: 'priya@lab.edu', plan: 'student' });
+  await context.loadDashboard();
+  const html = elements['dashboard-content'].innerHTML;
+  assert(html.includes('Research Workflow Pipeline'), 'Missing workflow strip');
+  assert(html.includes('Active Research Projects'), 'Missing projects card');
+  assert(html.includes('Recent Matrix Entries'), 'Missing recent entries card');
+  assert(html.includes('Plan &amp; Quota Usage'), 'Missing quota card');
+  assert(html.includes('Library Quality &amp; Readiness'), 'Missing quality & readiness card');
+  assert(html.includes('ungrouped paper'), 'Missing ungrouped reminder');
+  assert(html.includes('quota-track'), 'Missing quota progress bars');
+  console.log('DASHBOARD_VM_OK');
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        proc = subprocess.run(["node", "-e", js_check], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"Dashboard JS test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("DASHBOARD_VM_OK", proc.stdout)
 
 
 if __name__ == "__main__":

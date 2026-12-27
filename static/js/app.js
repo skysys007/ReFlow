@@ -2885,12 +2885,35 @@ async function toggleWorkspacePlan() {
   switchTab('settings');
 }
 
+function _quotaBarRow(label, used, cap, actionText = '', actionJs = '') {
+  const safeUsed = Number(used || 0);
+  const isUnlimited = cap === null || cap === undefined;
+  const pct = isUnlimited ? (safeUsed > 0 ? 18 : 0) : Math.min(100, cap > 0 ? Math.round((safeUsed / cap) * 100) : 100);
+  const fillClass = isUnlimited ? 'quota-fill quota-fill-status' : (pct >= 85 ? 'quota-fill quota-fill-warn' : 'quota-fill');
+  const capText = isUnlimited ? `${safeUsed} / ∞` : `${safeUsed} / ${cap}`;
+  const subLink = actionText && actionJs
+    ? `<button type="button" onclick="${actionJs}" class="text-[11px] font-medium text-[#1e40af] hover:underline">${escapeHtml(actionText)}</button>`
+    : '';
+  return `
+    <div class="space-y-1.5">
+      <div class="flex items-center justify-between gap-2 text-[12.5px]">
+        <span class="text-[#454545]">${escapeHtml(label)}</span>
+        <div class="flex items-center gap-2 tabular-nums">
+          <span class="font-medium text-[#141314]">${escapeHtml(capText)}</span>
+          ${subLink}
+        </div>
+      </div>
+      <div class="quota-track"><div class="${fillClass}" style="width:${pct}%"></div></div>
+    </div>
+  `;
+}
+
 async function loadDashboard() {
   const el = document.getElementById('dashboard-content');
   if (!el) return;
   if (!authState.token) {
     el.innerHTML = `
-      <div class="inset-stage text-center py-10 space-y-3">
+      <div class="inset-stage text-center py-12 space-y-3">
         <p class="font-display text-lg font-medium text-[#141314]">Sign in to access your research dashboard</p>
         <p class="text-[13.5px] text-[#5c5c5c] max-w-md mx-auto">Track saved papers, project limits, automated extraction allowances, and synthesis outputs in your private account.</p>
         <button type="button" onclick="openAuthModal('login', 'Sign in to view your workspace dashboard.')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
@@ -2898,66 +2921,254 @@ async function loadDashboard() {
     `;
     return;
   }
+
   await Promise.all([loadWorkspacePlan(), loadGroups(), loadPapers()]);
-  const plan = workspacePlanState?.plan || { name: 'Free', price_display: '₹0/month', limits: {} };
+  const plan = workspacePlanState?.plan || { id: 'free', name: 'Free', price_display: '₹0/month', limits: {} };
+  const sub = workspacePlanState?.subscription || {};
   const usage = workspacePlanState?.usage || {};
   const limits = plan.limits || {};
-  const fmtCap = (used, cap) => `${used ?? 0}${cap === null || cap === undefined ? ' / ∞' : ` / ${cap}`}`;
+  const totalPapers = papersCache.length;
+  const ungroupedCount = Number(groupCounts.ungrouped_count || 0);
+  const renewalLabel = sub.current_period_end ? new Date(sub.current_period_end).toLocaleDateString() : '—';
+
+  // Compute corpus health & quartile telemetry live from saved papers
+  const qCounts = { Q1: 0, Q2: 0, Q3: 0, Q4: 0, Unranked: 0 };
+  let withDoi = 0;
+  let withExplicitLimitations = 0;
+  let withAnnotations = 0;
+  papersCache.forEach((p) => {
+    const q = p.scimago_quartile || '';
+    if (qCounts[q] !== undefined) qCounts[q] += 1;
+    else qCounts.Unranked += 1;
+    if ((p.doi || '').trim()) withDoi += 1;
+    const lim = (p.limitations || '').trim().toLowerCase();
+    if (lim && !lim.includes('not explicitly reported in the available source') && !lim.includes('source text unavailable')) {
+      withExplicitLimitations += 1;
+    }
+    if ((p.tags || '').trim() || (p.notes || '').trim()) {
+      withAnnotations += 1;
+    }
+  });
+
+  const stageCards = [
+    {
+      step: 'Stage 1',
+      title: 'Gather & Vet Candidates',
+      meta: '32,193 venues indexed · OpenAlex / Crossref',
+      cta: 'Find papers',
+      action: "switchTab('discover')",
+    },
+    {
+      step: 'Stage 2',
+      title: 'Extract Study Evidence',
+      meta: `${usage.extractions_used ?? 0}${limits.max_extractions_per_month ? `/${limits.max_extractions_per_month}` : ''} extractions used this mo`,
+      cta: 'Evaluate input',
+      action: "switchTab('evaluator')",
+    },
+    {
+      step: 'Stage 3',
+      title: 'Compare & Spot Gaps',
+      meta: limits.allow_gap_identification
+        ? 'Comparison & gap analysis unlocked'
+        : (limits.allow_comparison ? 'Comparison unlocked · Gaps on Researcher' : 'Upgrade to Student for comparison'),
+      cta: limits.allow_gap_identification ? 'Analyze gaps' : 'View matrix',
+      action: limits.allow_gap_identification ? 'runGapAnalysis()' : "switchTab('table')",
+    },
+    {
+      step: 'Stage 4',
+      title: 'Organize & Export Matrix',
+      meta: `${totalPapers} paper${totalPapers === 1 ? '' : 's'} · ${groupsCache.length} active project${groupsCache.length === 1 ? '' : 's'}`,
+      cta: 'Export CSV / XLSX',
+      action: "switchTab('table')",
+    },
+  ];
 
   el.innerHTML = `
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
-      <div class="framed-panel p-5 space-y-1">
-        <div class="text-xs text-[#5c5c5c]">Current Plan</div>
-        <div class="font-display text-2xl font-medium text-[#141314]">${escapeHtml(plan.name)}</div>
-        <div class="text-xs text-[#5c5c5c]">${escapeHtml(plan.price_display || '₹0/month')} · <button type="button" onclick="switchTab('settings')" class="underline text-[#1e40af]">Manage</button></div>
+    <!-- Section 1: 4-Stage Research Workflow Strip -->
+    <section class="inset-stage !p-5 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+        <span class="text-xs font-medium text-[#5c5c5c] uppercase tracking-wider">Research Workflow Pipeline</span>
+        <span class="text-xs text-[#5c5c5c]">Signed in as <strong class="text-[#141314]">${escapeHtml(authState.user?.name || authState.user?.email || '')}</strong></span>
       </div>
-      <div class="framed-panel p-5 space-y-1">
-        <div class="text-xs text-[#5c5c5c]">Research Projects</div>
-        <div class="font-display text-2xl font-medium text-[#141314]">${fmtCap(usage.projects_used, limits.max_projects)}</div>
-        <div class="text-xs text-[#5c5c5c]"><button type="button" onclick="switchTab('projects')" class="underline">Manage projects →</button></div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        ${stageCards.map((s) => `
+          <div class="framed-panel p-4 flex flex-col justify-between gap-3">
+            <div class="space-y-1">
+              <div class="text-[11px] font-medium text-[#5c5c5c]">${escapeHtml(s.step)}</div>
+              <div class="font-display text-[15.5px] font-medium text-[#141314] leading-snug">${escapeHtml(s.title)}</div>
+              <div class="text-[12px] text-[#5c5c5c]">${escapeHtml(s.meta)}</div>
+            </div>
+            <button type="button" onclick="${s.action}" class="btn-pill-secondary !h-8 !px-3 !text-[12px] w-full justify-between">
+              <span>${escapeHtml(s.cta)}</span>
+              <span aria-hidden="true">→</span>
+            </button>
+          </div>
+        `).join('')}
       </div>
-      <div class="framed-panel p-5 space-y-1">
-        <div class="text-xs text-[#5c5c5c]">Saved Matrix Papers</div>
-        <div class="font-display text-2xl font-medium text-[#141314]">${fmtCap(usage.papers_used, limits.max_papers)}</div>
-        <div class="text-xs text-[#5c5c5c]"><button type="button" onclick="switchTab('table')" class="underline">Open matrix →</button></div>
-      </div>
-      <div class="framed-panel p-5 space-y-1">
-        <div class="text-xs text-[#5c5c5c]">Extractions This Month</div>
-        <div class="font-display text-2xl font-medium text-[#141314]">${fmtCap(usage.extractions_used, limits.max_extractions_per_month)}</div>
-        <div class="text-xs text-[#5c5c5c]"><button type="button" onclick="switchTab('evaluator')" class="underline">Evaluate paper →</button></div>
-      </div>
-    </div>
+    </section>
 
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-      <div class="framed-panel p-5 space-y-3">
-        <div class="flex items-center justify-between">
-          <h2 class="font-display text-[18px] font-medium text-[#141314]">Active Research Projects</h2>
-          <button type="button" onclick="openGroupModal()" class="btn-pill-secondary !h-7 !px-3 !text-xs">New project</button>
-        </div>
-        ${groupsCache.length
-          ? groupsCache.slice(0, 5).map((g) => `
-              <div class="flex items-center justify-between gap-3 py-2 border-b border-[#ececef] last:border-0 text-sm">
-                <button type="button" onclick="selectGroupFilter(${g.id}); switchTab('table');" class="font-medium text-[#141314] hover:underline text-left">${escapeHtml(g.name)}</button>
-                <span class="neutral-pill tabular-nums">${g.paper_count} papers</span>
-              </div>
-            `).join('')
-          : '<p class="text-xs text-[#5c5c5c]">No research projects created yet. Create a project to organize your literature matrix.</p>'
-        }
+    <!-- Section 2: Main 2-Column Command Layout -->
+    <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.85fr)] gap-6 items-start">
+
+      <!-- Left Column: Projects Portfolio + Recent Papers -->
+      <div class="space-y-6">
+        <section class="framed-panel">
+          <div class="framed-head">
+            <div class="flex items-center gap-2">
+              <span class="font-display text-[15px] font-medium text-[#141314]">Active Research Projects</span>
+              <span class="neutral-pill tabular-nums">${groupsCache.length}</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="openGroupModal()" class="btn-pill-secondary !h-7 !px-3 !text-[11.5px]">+ New</button>
+              <button type="button" onclick="switchTab('projects')" class="text-[12px] font-medium text-[#141314] hover:underline">Manage all →</button>
+            </div>
+          </div>
+
+          <div class="divide-y divide-[#ececef]">
+            ${groupsCache.length
+              ? groupsCache.slice(0, 6).map((g) => `
+                  <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#fafafb] transition">
+                    <div class="min-w-0 space-y-0.5">
+                      <button type="button" onclick="selectGroupFilter(${g.id}); switchTab('table');" class="font-medium text-[14px] text-[#141314] hover:text-[#1e40af] hover:underline text-left truncate block">${escapeHtml(g.name)}</button>
+                      <p class="text-[12px] text-[#5c5c5c] truncate">${escapeHtml(g.description || 'No project notes added')}</p>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <span class="neutral-pill tabular-nums">${g.paper_count} paper${g.paper_count === 1 ? '' : 's'}</span>
+                      <button type="button" onclick="selectGroupFilter(${g.id}); switchTab('table');" class="btn-pill-secondary !h-7 !px-2.5 !text-[11px]">Matrix</button>
+                      ${limits.allow_gap_identification ? `<button type="button" onclick="runGapAnalysis(${g.id})" class="btn-pill-secondary !h-7 !px-2.5 !text-[11px]">Gaps</button>` : ''}
+                    </div>
+                  </div>
+                `).join('')
+              : `<div class="p-6 text-center space-y-2 text-xs text-[#5c5c5c]">
+                  <p class="text-[13px] font-medium text-[#141314]">No research projects yet</p>
+                  <p>Group your literature review by topic, manuscript section, or research question.</p>
+                  <button type="button" onclick="openGroupModal()" class="btn-pill-primary !h-8 !px-4 !text-xs mt-1">Create first project</button>
+                </div>`
+            }
+          </div>
+
+          ${ungroupedCount > 0
+            ? `<div class="framed-foot">
+                <span><strong>${ungroupedCount}</strong> ungrouped paper${ungroupedCount === 1 ? '' : 's'} waiting for project assignment</span>
+                <button type="button" onclick="selectGroupFilter('ungrouped'); switchTab('table');" class="font-medium text-[#1e40af] hover:underline">Review ungrouped →</button>
+              </div>`
+            : `<div class="framed-foot">
+                <span>All saved papers assigned cleanly to topic projects</span>
+                <button type="button" onclick="openCitationsModal('bibtex')" class="font-medium text-[#141314] hover:underline">Export BibTeX →</button>
+              </div>`
+          }
+        </section>
+
+        <section class="framed-panel">
+          <div class="framed-head">
+            <div class="flex items-center gap-2">
+              <span class="font-display text-[15px] font-medium text-[#141314]">Recent Matrix Entries</span>
+              <span class="neutral-pill tabular-nums">${totalPapers} total</span>
+            </div>
+            <button type="button" onclick="selectGroupFilter('all'); switchTab('table');" class="text-[12px] font-medium text-[#141314] hover:underline">Open full 9-col matrix →</button>
+          </div>
+          <div class="divide-y divide-[#ececef]">
+            ${papersCache.length
+              ? papersCache.slice(0, 6).map((p) => {
+                  const q = p.scimago_quartile || 'Unranked';
+                  const qCls = getQuartileBadgeClass(q, null, false);
+                  const hasLim = (p.limitations || '').trim() && !p.limitations.toLowerCase().includes('not explicitly reported');
+                  return `
+                    <div onclick="viewPaperDetails(${p.id})" class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#fafafb] transition cursor-pointer">
+                      <div class="min-w-0 space-y-1 flex-1">
+                        <div class="text-[13.5px] font-medium text-[#141314] leading-snug line-clamp-1">${escapeHtml(p.title)}</div>
+                        <div class="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[#5c5c5c]">
+                          <span>${escapeHtml(p.journal || 'Unknown venue')}${p.year ? ` · ${escapeHtml(p.year)}` : ''}</span>
+                          ${p.group_name ? `<span class="neutral-pill !h-[18px] !px-2 !text-[10.5px]">${escapeHtml(p.group_name)}</span>` : ''}
+                          ${(p.tags || '').trim() ? `<span class="neutral-pill !h-[18px] !px-2 !text-[10.5px]">${escapeHtml(p.tags.split(',')[0].trim())}</span>` : ''}
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-2 shrink-0">
+                        <span class="text-[11px] ${hasLim ? 'text-[#5c5c5c]' : 'text-[#854d0e]'}">${hasLim ? 'Limitations cited' : 'No limitations'}</span>
+                        <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium ${qCls}">${escapeHtml(q)}</span>
+                      </div>
+                    </div>
+                  `;
+                }).join('')
+              : `<div class="p-6 text-center space-y-2 text-xs text-[#5c5c5c]">
+                  <p class="text-[13px] font-medium text-[#141314]">Your literature matrix is empty</p>
+                  <p>Search OpenAlex/Crossref or upload a PDF/DOI in Evaluate Input to populate your matrix.</p>
+                </div>`
+            }
+          </div>
+        </section>
       </div>
-      <div class="framed-panel p-5 space-y-3">
-        <div class="flex items-center justify-between">
-          <h2 class="font-display text-[18px] font-medium text-[#141314]">Recent Saved Papers</h2>
-          <button type="button" onclick="switchTab('table')" class="btn-pill-secondary !h-7 !px-3 !text-xs">View all</button>
-        </div>
-        ${papersCache.length
-          ? papersCache.slice(0, 5).map((p) => `
-              <div onclick="viewPaperDetails(${p.id})" class="py-2 border-b border-[#ececef] last:border-0 cursor-pointer">
-                <div class="text-sm font-medium text-[#141314] line-clamp-1">${escapeHtml(p.title)}</div>
-                <div class="text-xs text-[#5c5c5c]">${escapeHtml(p.journal || '')}${p.year ? ` · ${escapeHtml(p.year)}` : ''}${p.group_name ? ` · ${escapeHtml(p.group_name)}` : ''}</div>
+
+      <!-- Right Column: Subscription Quotas + Corpus Quality & Readiness -->
+      <div class="space-y-6">
+        <section class="framed-panel">
+          <div class="framed-head">
+            <span class="font-display text-[15px] font-medium text-[#141314]">Plan &amp; Quota Usage</span>
+            <span class="status-pill !h-[22px] !text-[11px]"><span class="dot"></span>${escapeHtml(plan.name)} · ${escapeHtml(plan.price_display || '₹0/month')}</span>
+          </div>
+          <div class="p-5 space-y-3.5">
+            ${_quotaBarRow('Research Projects', usage.projects_used, limits.max_projects)}
+            ${_quotaBarRow('Saved Papers', usage.papers_used, limits.max_papers)}
+            ${_quotaBarRow('Extractions This Month', usage.extractions_used, limits.max_extractions_per_month)}
+            ${_quotaBarRow('Deep Analyses This Month', usage.analyses_used, limits.max_analyses_per_month)}
+
+            <div class="pt-3 border-t border-[#ececef] space-y-1.5 text-[12px]">
+              <div class="flex items-center justify-between">
+                <span class="text-[#5c5c5c]">Side-by-side comparison</span>
+                <span class="font-medium ${limits.allow_comparison ? 'text-[#1e40af]' : 'text-[#5c5c5c]'}">${limits.allow_comparison ? 'Included' : 'Student (₹199)+'}</span>
               </div>
-            `).join('')
-          : '<p class="text-xs text-[#5c5c5c]">No papers saved yet.</p>'
-        }
+              <div class="flex items-center justify-between">
+                <span class="text-[#5c5c5c]">Advanced quartile &amp; tag filters</span>
+                <span class="font-medium ${limits.allow_advanced_filters ? 'text-[#1e40af]' : 'text-[#5c5c5c]'}">${limits.allow_advanced_filters ? 'Included' : 'Student (₹199)+'}</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="text-[#5c5c5c]">Evidence-supported gap analysis</span>
+                <span class="font-medium ${limits.allow_gap_identification ? 'text-[#1e40af]' : 'text-[#5c5c5c]'}">${limits.allow_gap_identification ? 'Included' : 'Researcher (₹499)'}</span>
+              </div>
+            </div>
+          </div>
+          <div class="framed-foot">
+            <span>Resets: ${escapeHtml(renewalLabel)}</span>
+            <button type="button" onclick="switchTab('settings')" class="font-medium text-[#141314] hover:underline">Manage plan →</button>
+          </div>
+        </section>
+
+        <section class="framed-panel">
+          <div class="framed-head">
+            <span class="font-display text-[15px] font-medium text-[#141314]">Library Quality &amp; Readiness</span>
+            <span class="neutral-pill tabular-nums">${totalPapers} papers</span>
+          </div>
+          <div class="p-5 space-y-4">
+            <div class="space-y-2">
+              <div class="text-[11.5px] font-medium text-[#5c5c5c]">Venue Quartile Mix</div>
+              <div class="flex flex-wrap gap-1.5 tabular-nums">
+                ${['Q1', 'Q2', 'Q3', 'Q4', 'Unranked'].map((q) => `
+                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${getQuartileBadgeClass(q, null, false)}">
+                    ${escapeHtml(q)} <strong>${qCounts[q]}</strong>
+                  </span>
+                `).join('')}
+              </div>
+            </div>
+            <div class="pt-3 border-t border-[#ececef] space-y-2 text-[12.5px] tabular-nums">
+              <div class="flex items-center justify-between">
+                <span class="text-[#5c5c5c]">DOI verified</span>
+                <span class="font-medium text-[#141314]">${withDoi} / ${totalPapers}</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="text-[#5c5c5c]">Assigned to a project</span>
+                <span class="font-medium text-[#141314]">${Math.max(0, totalPapers - ungroupedCount)} / ${totalPapers}</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="text-[#5c5c5c]">Author-reported limitations</span>
+                <span class="font-medium text-[#141314]">${withExplicitLimitations} / ${totalPapers}</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="text-[#5c5c5c]">Tagged or annotated</span>
+                <span class="font-medium text-[#141314]">${withAnnotations} / ${totalPapers}</span>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   `;
