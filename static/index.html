@@ -52,8 +52,9 @@
         <button id="tab-dashboard-btn" onclick="switchTab('dashboard')" class="nav-tab">
           <span>Dashboard</span>
         </button>
-        <button id="tab-projects-btn" onclick="switchTab('projects')" class="nav-tab">
+        <button id="tab-table-btn" onclick="switchTab('table')" class="nav-tab">
           <span>Research Projects</span>
+          <span id="nav-count-badge" class="neutral-pill !h-[20px] !px-2 !text-[11px] tabular-nums">0</span>
         </button>
         <button id="tab-discover-btn" onclick="switchTab('discover')" class="nav-tab-active">
           <span>Find Papers</span>
@@ -63,10 +64,6 @@
         </button>
         <button id="tab-evaluator-btn" onclick="switchTab('evaluator')" class="nav-tab">
           <span>Evaluate Input</span>
-        </button>
-        <button id="tab-table-btn" onclick="switchTab('table')" class="nav-tab">
-          <span>Literature Review</span>
-          <span id="nav-count-badge" class="neutral-pill !h-[20px] !px-2 !text-[11px] tabular-nums">0</span>
         </button>
       </nav>
 
@@ -117,29 +114,6 @@
           <button type="button" onclick="openAuthModal('login', 'Sign in to view your workspace dashboard.')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
         </div>
       </div>
-    </section>
-
-    <!-- ============================================================ -->
-    <!-- RESEARCH PROJECTS                                            -->
-    <!-- ============================================================ -->
-    <section id="tab-projects" class="hidden space-y-8">
-      <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div class="space-y-2">
-          <h1 class="font-display text-[40px] sm:text-[48px] font-medium text-[#141314] leading-[1.04] tracking-[-0.03em]">
-            Research projects
-          </h1>
-          <p class="text-[16px] text-[#454545]">Create, rename, archive, and synthesize projects with citations and evidence-supported research gap analysis.</p>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <label class="inline-flex items-center gap-2 text-xs text-[#5c5c5c] px-2">
-            <input type="checkbox" id="projects-include-archived" onchange="loadProjectsView()" />
-            Show archived
-          </label>
-          <button type="button" onclick="openGroupModal()" class="btn-pill-primary !h-9 !px-4 !text-xs">New project</button>
-        </div>
-      </div>
-
-      <div id="projects-panel-content" class="space-y-6"></div>
     </section>
 
     <!-- ============================================================ -->
@@ -686,15 +660,16 @@
     </section>
 
     <!-- ============================================================ -->
-    <!-- TAB 4: LITERATURE REVIEW TABLE (EXACT FEATURE 3 DNA)         -->
+    <!-- TAB 4: RESEARCH PROJECTS & LITERATURE REVIEW MATRIX          -->
     <!-- ============================================================ -->
     <section id="tab-table" class="hidden space-y-8">
-      <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div class="space-y-2">
-          <h1 class="font-display text-[40px] sm:text-[48px] font-medium text-[#141314] leading-[1.04] tracking-[-0.03em]">
-            Literature review
+      <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#e8e8ea] pb-6">
+        <div class="space-y-1.5">
+          <span class="neutral-pill !h-[22px] !text-[11px]">Projects &amp; Literature Review</span>
+          <h1 class="font-display text-[36px] sm:text-[46px] font-medium text-[#141314] leading-[1.04] tracking-[-0.03em]">
+            Research projects &amp; literature review
           </h1>
-          <p class="text-[16px] text-[#454545]">Structured synthesis matrix organized by research topic groups, synced live to CSV and Excel.</p>
+          <p class="text-[15.5px] text-[#454545]">Organize topic projects, archive completed reviews, identify gaps, and curate your 9-column review matrix synced to CSV and Excel.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <button id="compare-selected-btn" onclick="openCompareSelectedModal()" disabled class="btn-pill-secondary !h-9 !px-4 !text-xs disabled:opacity-40">Compare (0)</button>
@@ -708,25 +683,39 @@
       </div>
 
       <div class="inset-stage space-y-4">
-        <!-- Research Topic Groups / Personal Projects Bar -->
+        <!-- Unified Research Projects Selector & Manager -->
         <div id="review-groups-section" class="framed-panel p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
-              <span class="text-[12px] font-medium text-[#141314]">Personal research projects</span>
+              <span class="text-[12px] font-medium text-[#141314]">Research projects</span>
               <span id="workspace-plan-badge" class="hidden neutral-pill !h-[20px] !px-2 !text-[10.5px]"></span>
               <span id="active-group-description" class="text-[12px] text-[#5c5c5c] truncate"></span>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
-              <button type="button" id="workspace-upgrade-btn" onclick="toggleWorkspacePlan()" class="hidden btn-pill-secondary !h-7 !px-3 !text-[11.5px]">Upgrade to Pro</button>
+              <button type="button" id="workspace-upgrade-btn" onclick="toggleWorkspacePlan()" class="hidden btn-pill-secondary !h-7 !px-3 !text-[11.5px]">Upgrade Plan</button>
+              <button type="button" id="toggle-project-cards-btn" onclick="toggleProjectCards()" class="btn-pill-secondary !h-7 !px-3 !text-[11.5px]">Project details</button>
               <button type="button" id="edit-active-group-btn" onclick="editActiveGroup()" class="hidden btn-pill-secondary !h-7 !px-3 !text-[11.5px]">Rename</button>
+              <button type="button" id="archive-active-group-btn" onclick="archiveActiveGroup()" class="hidden btn-pill-secondary !h-7 !px-3 !text-[11.5px]">Archive</button>
               <button type="button" id="delete-active-group-btn" onclick="deleteActiveGroup()" class="hidden btn-pill-secondary !h-7 !px-3 !text-[11.5px] !text-[#991b1b] hover:!border-[#f3c8c8]">Delete</button>
-              <button type="button" id="new-group-btn" onclick="openGroupModal()" class="btn-pill-secondary !h-7 !px-3 !text-[11.5px]">
+              <button type="button" id="new-group-btn" onclick="openGroupModal()" class="btn-pill-primary !h-7 !px-3 !text-[11.5px]">
                 <i data-lucide="folder-plus" class="w-3.5 h-3.5"></i>
                 <span>New project</span>
               </button>
             </div>
           </div>
           <div id="review-groups-bar" class="flex flex-wrap items-center gap-1.5"></div>
+
+          <!-- Expandable Project Management Cards (Create / Archive / Gap Analysis / Notes) -->
+          <div id="project-cards-drawer" class="hidden pt-3 border-t border-[#e8e8ea] space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span class="font-medium text-[#5c5c5c]">All projects — manage scope, archive status, and gap synthesis</span>
+              <label class="inline-flex items-center gap-2 text-xs text-[#5c5c5c]">
+                <input type="checkbox" id="projects-include-archived" onchange="loadProjectsView()" />
+                Show archived projects
+              </label>
+            </div>
+            <div id="projects-panel-content"></div>
+          </div>
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-3">
@@ -970,7 +959,7 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=23"></script>
+  <script src="/js/app.js?v=24"></script>
   <script>document.addEventListener('DOMContentLoaded', () => { if (window.lucide) lucide.createIcons(); });</script>
 </body>
 </html>

@@ -345,7 +345,9 @@ class DirectoryAndSaasTestCase(unittest.TestCase):
     def test_navigation_seo_and_pricing_copy_in_html(self):
         index_html = Path("static/index.html").read_text(encoding="utf-8")
         self.assertIn('<meta name="robots" content="noindex, nofollow">', index_html)
-        for nav_label in ["Dashboard", "Research Projects", "Find Papers", "Journal Rankings", "Evaluate Input", "Literature Review"]:
+        self.assertNotIn('id="tab-projects-btn"', index_html)
+        self.assertNotIn('id="tab-projects"', index_html)
+        for nav_label in ["Dashboard", "Research Projects", "Find Papers", "Journal Rankings", "Evaluate Input", "Research projects &amp; literature review"]:
             self.assertIn(nav_label, index_html)
 
         landing_html = Path("static/landing.html").read_text(encoding="utf-8")
@@ -375,7 +377,7 @@ function makeEl(id) {
   };
 }
 const elements = {};
-['dashboard-content', 'tab-dashboard', 'tab-dashboard-btn', 'review-groups-section',
+['dashboard-content', 'tab-dashboard', 'tab-dashboard-btn', 'tab-table', 'tab-table-btn', 'project-cards-drawer', 'projects-panel-content', 'toggle-project-cards-btn', 'review-groups-section',
  'review-groups-bar', 'field-group-id', 'literature-table-body', 'nav-count-badge',
  'table-row-count', 'kpi-saved-papers', 'home-saved-papers',
  'review-sync-pill', 'last-sync-time', 'compare-selected-btn', 'settings-plan-pill',
@@ -444,6 +446,10 @@ vm.runInContext(fs.readFileSync('static/js/app.js', 'utf8'), context);
   assert(html.includes('Library Quality &amp; Readiness'), 'Missing quality & readiness card');
   assert(html.includes('ungrouped paper'), 'Missing ungrouped reminder');
   assert(html.includes('quota-track'), 'Missing quota progress bars');
+  context.switchTab('projects');
+  assert(!elements['tab-table'].classList.contains('hidden'), 'switchTab("projects") should reveal combined tab-table');
+  assert(!elements['project-cards-drawer'].classList.contains('hidden'), 'switchTab("projects") should open project details drawer');
+  assert.strictEqual(elements['tab-table-btn'].className, 'nav-tab-active');
   console.log('DASHBOARD_VM_OK');
 })().catch((e) => { console.error(e); process.exit(1); });
 """

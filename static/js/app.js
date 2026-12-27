@@ -173,6 +173,7 @@ function clearAuthSession() {
   renderAuthControls();
   renderGroupsBar();
   renderWorkspacePlan();
+  toggleProjectCards(false);
   updateCompareButton();
   populateEvaluatorGroupSelect('');
 }
@@ -427,7 +428,8 @@ function toggleTheme() {
 }
 
 function switchTab(tabId) {
-  const tabs = ['dashboard', 'projects', 'discover', 'venues', 'evaluator', 'table', 'settings'];
+  const targetTab = tabId === 'projects' ? 'table' : tabId;
+  const tabs = ['dashboard', 'discover', 'venues', 'evaluator', 'table', 'settings'];
   tabs.forEach((t) => {
     const tabEl = document.getElementById(`tab-${t}`);
     if (tabEl) tabEl.classList.add('hidden');
@@ -440,33 +442,37 @@ function switchTab(tabId) {
     }
   });
 
-  const activeTabEl = document.getElementById(`tab-${tabId}`);
+  const activeTabEl = document.getElementById(`tab-${targetTab}`);
   if (activeTabEl) activeTabEl.classList.remove('hidden');
-  const activeBtn = document.getElementById(`tab-${tabId}-btn`);
+  const activeBtn = document.getElementById(`tab-${targetTab}-btn`);
   if (activeBtn) {
-    if (tabId === 'settings') {
+    if (targetTab === 'settings') {
       activeBtn.classList.add('active');
     } else {
       activeBtn.className = 'nav-tab-active';
     }
   }
 
-  if (tabId === 'dashboard') {
+  if (targetTab === 'dashboard') {
     loadDashboard();
-  } else if (tabId === 'projects') {
-    loadProjectsView();
-  } else if (tabId === 'table') {
-    Promise.all([loadGroups(), loadPapers(document.getElementById('table-search-input')?.value.trim() || '')]);
-  } else if (tabId === 'evaluator') {
+  } else if (targetTab === 'table') {
+    Promise.all([loadGroups(), loadPapers(document.getElementById('table-search-input')?.value.trim() || '')]).then(() => {
+      if (tabId === 'projects') toggleProjectCards(true);
+      const drawer = document.getElementById('project-cards-drawer');
+      if (drawer && !drawer.classList.contains('hidden')) {
+        loadProjectsView();
+      }
+    });
+  } else if (targetTab === 'evaluator') {
     renderAuthControls();
     if (authState.token && !groupsCache.length) loadGroups();
-  } else if (tabId === 'settings') {
+  } else if (targetTab === 'settings') {
     renderAuthControls();
     if (authState.token) {
       loadSettings();
       loadWorkspacePlan();
     }
-  } else if (tabId === 'venues' && !venueState.loadedOnce) {
+  } else if (targetTab === 'venues' && !venueState.loadedOnce) {
     loadVenues(0);
   }
   if (typeof lucide !== 'undefined' && lucide.createIcons) lucide.createIcons();
@@ -1934,6 +1940,10 @@ async function approveAndAddToTable() {
         activeGroupFilter = String(rawGroupId);
       }
       await Promise.all([loadGroups(), loadWorkspacePlan()]);
+    const drawer = document.getElementById('project-cards-drawer');
+    if (drawer && !drawer.classList.contains('hidden')) loadProjectsView();
+    const dash = document.getElementById('tab-dashboard');
+    if (dash && !dash.classList.contains('hidden')) loadDashboard();
       switchTab('table');
     }
   } catch (err) {
@@ -1999,6 +2009,7 @@ function renderGroupsBar() {
   const bar = document.getElementById('review-groups-bar');
   const descEl = document.getElementById('active-group-description');
   const editBtn = document.getElementById('edit-active-group-btn');
+  const archiveBtn = document.getElementById('archive-active-group-btn');
   const delBtn = document.getElementById('delete-active-group-btn');
   if (!section || !bar) return;
 
@@ -2013,6 +2024,7 @@ function renderGroupsBar() {
       : (activeGroupFilter === 'ungrouped' ? '· Papers not yet assigned to a topic group' : '');
   }
   if (editBtn) editBtn.classList.toggle('hidden', !activeGroup);
+  if (archiveBtn) archiveBtn.classList.toggle('hidden', !activeGroup);
   if (delBtn) delBtn.classList.toggle('hidden', !activeGroup);
 
   const pills = [
@@ -2121,6 +2133,10 @@ async function submitGroupForm(e) {
     const afterTarget = groupModalAfterSaveTarget;
     closeGroupModal();
     await Promise.all([loadGroups(), loadWorkspacePlan()]);
+    const drawer = document.getElementById('project-cards-drawer');
+    if (drawer && !drawer.classList.contains('hidden')) loadProjectsView();
+    const dash = document.getElementById('tab-dashboard');
+    if (dash && !dash.classList.contains('hidden')) loadDashboard();
     if (afterTarget === 'evaluator' && savedGroup) {
       populateEvaluatorGroupSelect(String(savedGroup.id));
     } else if (!isEdit && savedGroup && !document.getElementById('tab-table').classList.contains('hidden')) {
@@ -3174,16 +3190,30 @@ async function loadDashboard() {
   `;
 }
 
+async function archiveActiveGroup() {
+  if (activeGroupFilter === 'all' || activeGroupFilter === 'ungrouped') return;
+  const gid = Number(activeGroupFilter);
+  const g = groupsCache.find((x) => x.id === gid);
+  if (!confirm(`Archive project "${g ? g.name : 'Selected project'}"? Saved papers remain in your library and can be restored anytime.`)) return;
+  activeGroupFilter = 'all';
+  await toggleArchiveProject(gid, true);
+}
+
+function toggleProjectCards(forceOpen = null) {
+  const drawer = document.getElementById('project-cards-drawer');
+  const btn = document.getElementById('toggle-project-cards-btn');
+  if (!drawer) return;
+  const shouldOpen = forceOpen === null ? drawer.classList.contains('hidden') : Boolean(forceOpen);
+  drawer.classList.toggle('hidden', !shouldOpen);
+  if (btn) btn.textContent = shouldOpen ? 'Hide project details' : 'Project details';
+  if (shouldOpen) loadProjectsView();
+}
+
 async function loadProjectsView() {
   const el = document.getElementById('projects-panel-content');
   if (!el) return;
   if (!authState.token) {
-    el.innerHTML = `
-      <div class="inset-stage text-center py-10 space-y-3">
-        <p class="font-display text-lg font-medium text-[#141314]">Sign in to manage personal research projects</p>
-        <button type="button" onclick="openAuthModal('login', 'Sign in to create and organize research projects.')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
-      </div>
-    `;
+    el.innerHTML = '';
     return;
   }
   const includeArchived = Boolean(document.getElementById('projects-include-archived')?.checked);
@@ -3192,19 +3222,19 @@ async function loadProjectsView() {
     const data = await resp.json();
     const list = data.groups || [];
     el.innerHTML = list.length
-      ? `<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      ? `<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
           ${list.map((g) => `
-            <div class="framed-panel p-5 flex flex-col justify-between gap-4 ${g.is_archived ? 'opacity-70' : ''}">
-              <div class="space-y-1.5">
+            <div class="framed-panel p-4 flex flex-col justify-between gap-3 ${g.is_archived ? 'opacity-70' : ''}">
+              <div class="space-y-1">
                 <div class="flex items-center justify-between gap-2">
-                  <h3 class="font-display text-[17px] font-medium text-[#141314]">${escapeHtml(g.name)}</h3>
+                  <h3 class="font-display text-[15.5px] font-medium text-[#141314]">${escapeHtml(g.name)}</h3>
                   <span class="neutral-pill tabular-nums">${g.paper_count} papers</span>
                 </div>
                 <p class="text-xs text-[#5c5c5c]">${escapeHtml(g.description || 'No project notes added.')}</p>
                 ${g.is_archived ? '<span class="neutral-pill !text-[10px]">Archived</span>' : ''}
               </div>
               <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#ececef]">
-                <button type="button" onclick="selectGroupFilter(${g.id}); switchTab('table');" class="btn-pill-primary !h-7 !px-3 !text-[11.5px]">Open Matrix</button>
+                <button type="button" onclick="selectGroupFilter(${g.id});" class="btn-pill-primary !h-7 !px-3 !text-[11px]">Filter Matrix</button>
                 <button type="button" onclick="runGapAnalysis(${g.id})" class="btn-pill-secondary !h-7 !px-2.5 !text-[11px]">Gaps</button>
                 <button type="button" onclick="openGroupModal(${g.id})" class="btn-pill-secondary !h-7 !px-2.5 !text-[11px]">Rename</button>
                 <button type="button" onclick="toggleArchiveProject(${g.id}, ${!g.is_archived})" class="btn-pill-secondary !h-7 !px-2.5 !text-[11px]">${g.is_archived ? 'Restore' : 'Archive'}</button>
@@ -3212,9 +3242,9 @@ async function loadProjectsView() {
             </div>
           `).join('')}
         </div>`
-      : '<div class="inset-stage text-center py-10 text-sm text-[#5c5c5c]">No research projects yet. Click "New project" above to start.</div>';
+      : '<div class="p-4 text-center text-xs text-[#5c5c5c]">No research projects yet. Click "New project" above to create one.</div>';
   } catch (err) {
-    el.innerHTML = `<div class="framed-panel p-6 text-sm text-[#991b1b]">Failed to load projects: ${escapeHtml(err.message)}</div>`;
+    el.innerHTML = `<div class="p-4 text-xs text-[#991b1b]">Failed to load projects: ${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -3227,7 +3257,7 @@ async function toggleArchiveProject(groupId, archived) {
     });
     const data = await resp.json();
     if (!resp.ok || !data.success) throw new Error(data.detail || 'Could not update project');
-    await Promise.all([loadGroups(), loadProjectsView(), loadWorkspacePlan()]);
+    await Promise.all([loadGroups(), loadPapers(document.getElementById('table-search-input')?.value.trim() || ''), loadProjectsView(), loadWorkspacePlan()]);
   } catch (err) {
     alert(err.message);
   }
