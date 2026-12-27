@@ -427,9 +427,10 @@ function toggleTheme() {
 }
 
 function switchTab(tabId) {
-  const tabs = ['discover', 'venues', 'evaluator', 'table', 'settings'];
+  const tabs = ['dashboard', 'projects', 'discover', 'venues', 'evaluator', 'table', 'settings'];
   tabs.forEach((t) => {
-    document.getElementById(`tab-${t}`).classList.add('hidden');
+    const tabEl = document.getElementById(`tab-${t}`);
+    if (tabEl) tabEl.classList.add('hidden');
     const btn = document.getElementById(`tab-${t}-btn`);
     if (!btn) return;
     if (t === 'settings') {
@@ -439,7 +440,8 @@ function switchTab(tabId) {
     }
   });
 
-  document.getElementById(`tab-${tabId}`).classList.remove('hidden');
+  const activeTabEl = document.getElementById(`tab-${tabId}`);
+  if (activeTabEl) activeTabEl.classList.remove('hidden');
   const activeBtn = document.getElementById(`tab-${tabId}-btn`);
   if (activeBtn) {
     if (tabId === 'settings') {
@@ -449,18 +451,25 @@ function switchTab(tabId) {
     }
   }
 
-  if (tabId === 'table') {
+  if (tabId === 'dashboard') {
+    loadDashboard();
+  } else if (tabId === 'projects') {
+    loadProjectsView();
+  } else if (tabId === 'table') {
     Promise.all([loadGroups(), loadPapers(document.getElementById('table-search-input')?.value.trim() || '')]);
   } else if (tabId === 'evaluator') {
     renderAuthControls();
     if (authState.token && !groupsCache.length) loadGroups();
   } else if (tabId === 'settings') {
     renderAuthControls();
-    if (authState.token) loadSettings();
+    if (authState.token) {
+      loadSettings();
+      loadWorkspacePlan();
+    }
   } else if (tabId === 'venues' && !venueState.loadedOnce) {
     loadVenues(0);
   }
-  if (window.lucide) lucide.createIcons();
+  if (typeof lucide !== 'undefined' && lucide.createIcons) lucide.createIcons();
 }
 
 async function loadRankingsOverview() {
@@ -1683,9 +1692,14 @@ function renderEvaluationReport(data) {
   document.getElementById('field-year').value = paper.year || '';
   document.getElementById('field-doi').value = paper.doi || '';
   document.getElementById('field-relevance').value = paper.relevance || '';
+  const tagsEl = document.getElementById('field-tags');
+  if (tagsEl) tagsEl.value = paper.tags || '';
+  const notesEl = document.getElementById('field-notes');
+  if (notesEl) notesEl.value = paper.notes || '';
   document.getElementById('field-methodology').value = paper.methodology || '';
   document.getElementById('field-result').value = paper.result || '';
   document.getElementById('field-limitations').value = paper.limitations || '';
+  checkDuplicateInEvaluator(paper);
 
   const defaultGroupId = paper.group_id !== undefined && paper.group_id !== null
     ? String(paper.group_id)
@@ -1864,6 +1878,8 @@ async function approveAndAddToTable() {
     year: document.getElementById('field-year').value.trim(),
     doi: document.getElementById('field-doi').value.trim(),
     group_id: rawGroupId ? Number(rawGroupId) : null,
+    tags: document.getElementById('field-tags')?.value.trim() || '',
+    notes: document.getElementById('field-notes')?.value.trim() || '',
     methodology: document.getElementById('field-methodology').value.trim(),
     result: document.getElementById('field-result').value.trim(),
     limitations: document.getElementById('field-limitations').value.trim(),
@@ -2393,18 +2409,34 @@ function renderLiteratureTable(papers) {
 }
 
 function filterTable() {
-  const query = document.getElementById('table-search-input').value.toLowerCase().trim();
-  if (!query) return renderLiteratureTable(papersCache);
-  const filtered = papersCache.filter((p) =>
-    (p.title || '').toLowerCase().includes(query) ||
-    (p.author || '').toLowerCase().includes(query) ||
-    (p.journal || '').toLowerCase().includes(query) ||
-    (p.group_name || '').toLowerCase().includes(query) ||
-    (p.methodology || '').toLowerCase().includes(query) ||
-    (p.result || '').toLowerCase().includes(query) ||
-    (p.relevance || '').toLowerCase().includes(query)
-  );
-  renderLiteratureTable(filtered);
+  const query = (document.getElementById('table-search-input')?.value || '').toLowerCase().trim();
+  const qFilter = document.getElementById('table-quartile-filter')?.value || 'all';
+  const sortMode = document.getElementById('table-sort-select')?.value || 'newest';
+
+  let list = papersCache.filter((p) => {
+    if (qFilter && qFilter !== 'all' && (p.scimago_quartile || '') !== qFilter) {
+      return false;
+    }
+    if (!query) return true;
+    return (
+      (p.title || '').toLowerCase().includes(query) ||
+      (p.author || '').toLowerCase().includes(query) ||
+      (p.journal || '').toLowerCase().includes(query) ||
+      (p.group_name || '').toLowerCase().includes(query) ||
+      (p.tags || '').toLowerCase().includes(query) ||
+      (p.notes || '').toLowerCase().includes(query) ||
+      (p.methodology || '').toLowerCase().includes(query) ||
+      (p.result || '').toLowerCase().includes(query) ||
+      (p.relevance || '').toLowerCase().includes(query)
+    );
+  });
+
+  if (sortMode === 'year_desc') {
+    list = [...list].sort((a, b) => Number(String(b.year || '0').slice(0, 4)) - Number(String(a.year || '0').slice(0, 4)));
+  } else if (sortMode === 'title') {
+    list = [...list].sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+  }
+  renderLiteratureTable(list);
 }
 
 function viewPaperDetails(paperId) {
@@ -2461,6 +2493,16 @@ function viewPaperDetails(paperId) {
         <div class="p-4 space-y-1">
           <div class="text-[12px] font-medium text-[#5c5c5c]">Relevance</div>
           <p class="text-[13.5px] text-[#141314] leading-relaxed">${escapeHtml(paper.relevance || '—')}</p>
+        </div>
+        <div class="p-4 space-y-2.5 bg-[#fafafb]">
+          <div class="text-[12px] font-medium text-[#5c5c5c]">Tags &amp; Private Research Notes</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <input type="text" id="modal-paper-tags" value="${escapeAttr(paper.tags || '')}" placeholder="Tags (comma-separated)" class="rounded-lg px-3 py-2 text-xs">
+            <input type="text" id="modal-paper-notes" value="${escapeAttr(paper.notes || '')}" placeholder="Personal annotations..." class="rounded-lg px-3 py-2 text-xs">
+          </div>
+          <div class="flex justify-end">
+            <button type="button" onclick="savePaperAnnotations(${paper.id})" class="btn-pill-secondary !h-7 !px-3 !text-[11.5px]">Save notes &amp; tags</button>
+          </div>
         </div>
       </div>
     </div>
@@ -2631,8 +2673,57 @@ function openManualAddModal() {
 }
 
 // =========================================================================
-// WORKSPACE PLAN, PAPER COMPARISON & DIRECTORY DEEP LINKS
+// WORKSPACE PLAN, SUBSCRIPTIONS, PROJECTS, GAP ANALYSIS & DIRECTORY DEEP LINKS
 // =========================================================================
+
+async function checkDuplicateInEvaluator(paper) {
+  const banner = document.getElementById('eval-duplicate-banner');
+  if (!banner) return;
+  if (!authState.token || !paper || (!paper.doi && !paper.title)) {
+    banner.classList.add('hidden');
+    return;
+  }
+  try {
+    const resp = await authFetch('/api/papers/check-duplicate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ doi: paper.doi || '', title: paper.title || '', year: paper.year || '' }),
+    });
+    if (!resp.ok) {
+      banner.classList.add('hidden');
+      return;
+    }
+    const data = await resp.json();
+    if (data.is_duplicate && data.duplicates && data.duplicates.length) {
+      const existing = data.duplicates[0];
+      banner.innerHTML = `<strong>Duplicate notice:</strong> Already saved in <em>${escapeHtml(existing.group_name || 'Ungrouped')}</em> as “${escapeHtml(existing.title)}”.`;
+      banner.classList.remove('hidden');
+    } else {
+      banner.classList.add('hidden');
+    }
+  } catch (_) {
+    banner.classList.add('hidden');
+  }
+}
+
+async function savePaperAnnotations(paperId) {
+  if (!authState.token) return;
+  const tags = document.getElementById('modal-paper-tags')?.value.trim() || '';
+  const notes = document.getElementById('modal-paper-notes')?.value.trim() || '';
+  try {
+    const resp = await authFetch(`/api/papers/${paperId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tags, notes }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.success) throw new Error(data.detail || 'Could not update notes');
+    await loadPapers(document.getElementById('table-search-input')?.value.trim() || '');
+    alert('Notes & tags saved.');
+  } catch (err) {
+    alert(`Failed to save notes: ${err.message}`);
+  }
+}
 
 async function loadWorkspacePlan() {
   if (!authState.token) {
@@ -2641,12 +2732,13 @@ async function loadWorkspacePlan() {
     return;
   }
   try {
-    const resp = await authFetch('/api/workspace/plan');
+    const resp = await authFetch('/api/subscription');
     if (!resp.ok) return;
     const data = await resp.json();
     if (data && data.success) {
       workspacePlanState = data;
       renderWorkspacePlan();
+      renderSubscriptionSettings();
     }
   } catch (_) {
     // Non-blocking status indicator
@@ -2666,52 +2758,358 @@ function renderWorkspacePlan() {
 
   const plan = workspacePlanState.plan;
   const usage = workspacePlanState.usage || {};
-  const isPro = plan.id === 'pro';
-  const maxPapersLabel = plan.max_papers ? `/${plan.max_papers}` : '';
-  const maxProjectsLabel = plan.max_projects ? `/${plan.max_projects}` : '';
+  const limits = plan.limits || {};
+  const maxPapersLabel = limits.max_papers ? `/${limits.max_papers}` : '';
+  const maxProjectsLabel = limits.max_projects ? `/${limits.max_projects}` : '';
 
-  badgeEl.textContent = isPro
-    ? `Pro · ${usage.papers_used ?? 0} papers · ${usage.projects_used ?? 0} projects`
-    : `Free · ${usage.papers_used ?? 0}${maxPapersLabel} papers · ${usage.projects_used ?? 0}${maxProjectsLabel} projects`;
+  badgeEl.textContent = `${plan.name} (${plan.price_display || '₹0/month'}) · ${usage.papers_used ?? 0}${maxPapersLabel} papers · ${usage.projects_used ?? 0}${maxProjectsLabel} projects`;
   badgeEl.classList.remove('hidden');
 
-  upgradeBtn.textContent = isPro ? 'Manage plan (Free)' : 'Upgrade to Pro';
+  upgradeBtn.textContent = plan.id === 'researcher' ? 'Manage Plan' : 'Upgrade Plan';
   upgradeBtn.classList.remove('hidden');
 }
 
-async function toggleWorkspacePlan() {
-  if (!authState.token) {
-    openAuthModal('login', 'Sign in to manage your workspace plan.');
+function renderSubscriptionSettings() {
+  const pillEl = document.getElementById('settings-plan-pill');
+  const bodyEl = document.getElementById('settings-subscription-body');
+  if (!pillEl || !bodyEl) return;
+
+  if (!authState.token || !workspacePlanState || !workspacePlanState.plan) {
+    pillEl.innerHTML = '<span class="dot"></span>Free · ₹0/month';
+    bodyEl.innerHTML = '<p class="text-[#5c5c5c]">Sign in to view plan usage and billing details.</p>';
     return;
   }
-  const currentPlan = workspacePlanState?.plan?.id || authState.user?.plan || 'free';
-  const targetPlan = currentPlan === 'pro' ? 'free' : 'pro';
+
+  const plan = workspacePlanState.plan;
+  const sub = workspacePlanState.subscription || {};
+  const usage = workspacePlanState.usage || {};
+  const limits = plan.limits || {};
+  const plans = workspacePlanState.available_plans || [];
+  const renewal = sub.current_period_end ? new Date(sub.current_period_end).toLocaleDateString() : '—';
+
+  pillEl.innerHTML = `<span class="dot"></span>${escapeHtml(plan.name)} · ${escapeHtml(plan.price_display || '₹0/month')}${sub.cancel_at_period_end ? ' (Cancels at period end)' : ''}`;
+
+  const fmtCap = (used, cap) => `${used ?? 0}${cap === null || cap === undefined ? ' / ∞' : ` / ${cap}`}`;
+  bodyEl.innerHTML = `
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
+      <div class="bg-[#f4f3f4] rounded-xl p-3">
+        <div class="text-[11px] text-[#5c5c5c]">Projects</div>
+        <div class="font-medium text-[#141314] mt-0.5">${fmtCap(usage.projects_used, limits.max_projects)}</div>
+      </div>
+      <div class="bg-[#f4f3f4] rounded-xl p-3">
+        <div class="text-[11px] text-[#5c5c5c]">Saved Papers</div>
+        <div class="font-medium text-[#141314] mt-0.5">${fmtCap(usage.papers_used, limits.max_papers)}</div>
+      </div>
+      <div class="bg-[#f4f3f4] rounded-xl p-3">
+        <div class="text-[11px] text-[#5c5c5c]">Extractions / mo</div>
+        <div class="font-medium text-[#141314] mt-0.5">${fmtCap(usage.extractions_used, limits.max_extractions_per_month)}</div>
+      </div>
+      <div class="bg-[#f4f3f4] rounded-xl p-3">
+        <div class="text-[11px] text-[#5c5c5c]">Deep Analyses / mo</div>
+        <div class="font-medium text-[#141314] mt-0.5">${fmtCap(usage.analyses_used, limits.max_analyses_per_month)}</div>
+      </div>
+    </div>
+    <div class="text-xs text-[#5c5c5c] flex flex-wrap justify-between gap-2">
+      <span>Status: <strong class="text-[#141314]">${escapeHtml(sub.status || 'active')}</strong> · Period: ${escapeHtml(usage.period_key || '')}</span>
+      <span>Renewal / Reset: <strong class="text-[#141314]">${escapeHtml(renewal)}</strong> (Test Mode)</span>
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+      ${plans.map((p) => {
+        const isCurrent = p.id === plan.id;
+        return `
+          <div class="framed-panel p-3.5 flex flex-col justify-between gap-3 ${isCurrent ? 'border-[#141314]' : ''}">
+            <div class="space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-display font-medium text-[#141314]">${escapeHtml(p.name)}</span>
+                <span class="text-xs font-medium text-[#141314]">${escapeHtml(p.price_display)}</span>
+              </div>
+              <p class="text-[11.5px] text-[#5c5c5c]">${escapeHtml((p.features || []).slice(0, 2).join(' · '))}</p>
+            </div>
+            <button type="button" ${isCurrent ? 'disabled' : `onclick="checkoutPlan('${escapeAttr(p.id)}')"`} class="${isCurrent ? 'btn-pill-secondary opacity-50' : 'btn-pill-primary'} !h-8 !text-xs w-full">
+              ${isCurrent ? 'Current Plan' : `Switch to ${escapeHtml(p.name)}`}
+            </button>
+          </div>
+        `;
+      }).join('')}
+    </div>
+    ${plan.id !== 'free' ? `<div class="flex justify-end"><button type="button" onclick="cancelCurrentSubscription()" class="text-xs text-[#991b1b] hover:underline">Cancel subscription (keeps all saved data)</button></div>` : ''}
+  `;
+}
+
+async function checkoutPlan(planId) {
+  if (!authState.token) {
+    openAuthModal('login', 'Sign in to manage your subscription plan.');
+    return;
+  }
+  const idemKey = `ui_${planId}_${Date.now()}`;
   try {
-    const resp = await authFetch('/api/workspace/plan', {
+    const resp = await authFetch('/api/billing/checkout', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ plan: targetPlan }),
+      headers: { 'Content-Type': 'application/json', 'X-Idempotency-Key': idemKey },
+      body: JSON.stringify({ plan: planId, idempotency_key: idemKey, auto_confirm: true }),
     });
     const data = await resp.json();
-    if (resp.status === 401) {
-      openAuthModal('login', data.detail || 'Session expired. Please sign in.');
+    if (!resp.ok || !data.success) throw new Error(data.detail || 'Could not update plan');
+    if (data.user) setAuthSession(authState.token, data.user);
+    workspacePlanState = data;
+    renderWorkspacePlan();
+    renderSubscriptionSettings();
+    loadDashboard();
+    alert(`Plan updated to ${data.plan.name} (${data.plan.price_display}) in test mode.`);
+  } catch (err) {
+    alert(`Subscription update failed: ${err.message}`);
+  }
+}
+
+async function cancelCurrentSubscription() {
+  if (!confirm('Cancel subscription? Your saved papers and research projects will remain intact.')) return;
+  try {
+    const resp = await authFetch('/api/billing/subscription/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ immediate: true }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.success) throw new Error(data.detail || 'Failed to cancel subscription');
+    if (data.user) setAuthSession(authState.token, data.user);
+    workspacePlanState = data;
+    renderWorkspacePlan();
+    renderSubscriptionSettings();
+    loadDashboard();
+  } catch (err) {
+    alert(`Cancellation failed: ${err.message}`);
+  }
+}
+
+async function toggleWorkspacePlan() {
+  switchTab('settings');
+}
+
+async function loadDashboard() {
+  const el = document.getElementById('dashboard-content');
+  if (!el) return;
+  if (!authState.token) {
+    el.innerHTML = `
+      <div class="inset-stage text-center py-10 space-y-3">
+        <p class="font-display text-lg font-medium text-[#141314]">Sign in to access your research dashboard</p>
+        <p class="text-[13.5px] text-[#5c5c5c] max-w-md mx-auto">Track saved papers, project limits, automated extraction allowances, and synthesis outputs in your private account.</p>
+        <button type="button" onclick="openAuthModal('login', 'Sign in to view your workspace dashboard.')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
+      </div>
+    `;
+    return;
+  }
+  await Promise.all([loadWorkspacePlan(), loadGroups(), loadPapers()]);
+  const plan = workspacePlanState?.plan || { name: 'Free', price_display: '₹0/month', limits: {} };
+  const usage = workspacePlanState?.usage || {};
+  const limits = plan.limits || {};
+  const fmtCap = (used, cap) => `${used ?? 0}${cap === null || cap === undefined ? ' / ∞' : ` / ${cap}`}`;
+
+  el.innerHTML = `
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
+      <div class="framed-panel p-5 space-y-1">
+        <div class="text-xs text-[#5c5c5c]">Current Plan</div>
+        <div class="font-display text-2xl font-medium text-[#141314]">${escapeHtml(plan.name)}</div>
+        <div class="text-xs text-[#5c5c5c]">${escapeHtml(plan.price_display || '₹0/month')} · <button type="button" onclick="switchTab('settings')" class="underline text-[#1e40af]">Manage</button></div>
+      </div>
+      <div class="framed-panel p-5 space-y-1">
+        <div class="text-xs text-[#5c5c5c]">Research Projects</div>
+        <div class="font-display text-2xl font-medium text-[#141314]">${fmtCap(usage.projects_used, limits.max_projects)}</div>
+        <div class="text-xs text-[#5c5c5c]"><button type="button" onclick="switchTab('projects')" class="underline">Manage projects →</button></div>
+      </div>
+      <div class="framed-panel p-5 space-y-1">
+        <div class="text-xs text-[#5c5c5c]">Saved Matrix Papers</div>
+        <div class="font-display text-2xl font-medium text-[#141314]">${fmtCap(usage.papers_used, limits.max_papers)}</div>
+        <div class="text-xs text-[#5c5c5c]"><button type="button" onclick="switchTab('table')" class="underline">Open matrix →</button></div>
+      </div>
+      <div class="framed-panel p-5 space-y-1">
+        <div class="text-xs text-[#5c5c5c]">Extractions This Month</div>
+        <div class="font-display text-2xl font-medium text-[#141314]">${fmtCap(usage.extractions_used, limits.max_extractions_per_month)}</div>
+        <div class="text-xs text-[#5c5c5c]"><button type="button" onclick="switchTab('evaluator')" class="underline">Evaluate paper →</button></div>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div class="framed-panel p-5 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="font-display text-[18px] font-medium text-[#141314]">Active Research Projects</h2>
+          <button type="button" onclick="openGroupModal()" class="btn-pill-secondary !h-7 !px-3 !text-xs">New project</button>
+        </div>
+        ${groupsCache.length
+          ? groupsCache.slice(0, 5).map((g) => `
+              <div class="flex items-center justify-between gap-3 py-2 border-b border-[#ececef] last:border-0 text-sm">
+                <button type="button" onclick="selectGroupFilter(${g.id}); switchTab('table');" class="font-medium text-[#141314] hover:underline text-left">${escapeHtml(g.name)}</button>
+                <span class="neutral-pill tabular-nums">${g.paper_count} papers</span>
+              </div>
+            `).join('')
+          : '<p class="text-xs text-[#5c5c5c]">No research projects created yet. Create a project to organize your literature matrix.</p>'
+        }
+      </div>
+      <div class="framed-panel p-5 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="font-display text-[18px] font-medium text-[#141314]">Recent Saved Papers</h2>
+          <button type="button" onclick="switchTab('table')" class="btn-pill-secondary !h-7 !px-3 !text-xs">View all</button>
+        </div>
+        ${papersCache.length
+          ? papersCache.slice(0, 5).map((p) => `
+              <div onclick="viewPaperDetails(${p.id})" class="py-2 border-b border-[#ececef] last:border-0 cursor-pointer">
+                <div class="text-sm font-medium text-[#141314] line-clamp-1">${escapeHtml(p.title)}</div>
+                <div class="text-xs text-[#5c5c5c]">${escapeHtml(p.journal || '')}${p.year ? ` · ${escapeHtml(p.year)}` : ''}${p.group_name ? ` · ${escapeHtml(p.group_name)}` : ''}</div>
+              </div>
+            `).join('')
+          : '<p class="text-xs text-[#5c5c5c]">No papers saved yet.</p>'
+        }
+      </div>
+    </div>
+  `;
+}
+
+async function loadProjectsView() {
+  const el = document.getElementById('projects-panel-content');
+  if (!el) return;
+  if (!authState.token) {
+    el.innerHTML = `
+      <div class="inset-stage text-center py-10 space-y-3">
+        <p class="font-display text-lg font-medium text-[#141314]">Sign in to manage personal research projects</p>
+        <button type="button" onclick="openAuthModal('login', 'Sign in to create and organize research projects.')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
+      </div>
+    `;
+    return;
+  }
+  const includeArchived = Boolean(document.getElementById('projects-include-archived')?.checked);
+  try {
+    const resp = await authFetch(`/api/groups?include_archived=${includeArchived}`);
+    const data = await resp.json();
+    const list = data.groups || [];
+    el.innerHTML = list.length
+      ? `<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          ${list.map((g) => `
+            <div class="framed-panel p-5 flex flex-col justify-between gap-4 ${g.is_archived ? 'opacity-70' : ''}">
+              <div class="space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <h3 class="font-display text-[17px] font-medium text-[#141314]">${escapeHtml(g.name)}</h3>
+                  <span class="neutral-pill tabular-nums">${g.paper_count} papers</span>
+                </div>
+                <p class="text-xs text-[#5c5c5c]">${escapeHtml(g.description || 'No project notes added.')}</p>
+                ${g.is_archived ? '<span class="neutral-pill !text-[10px]">Archived</span>' : ''}
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#ececef]">
+                <button type="button" onclick="selectGroupFilter(${g.id}); switchTab('table');" class="btn-pill-primary !h-7 !px-3 !text-[11.5px]">Open Matrix</button>
+                <button type="button" onclick="runGapAnalysis(${g.id})" class="btn-pill-secondary !h-7 !px-2.5 !text-[11px]">Gaps</button>
+                <button type="button" onclick="openGroupModal(${g.id})" class="btn-pill-secondary !h-7 !px-2.5 !text-[11px]">Rename</button>
+                <button type="button" onclick="toggleArchiveProject(${g.id}, ${!g.is_archived})" class="btn-pill-secondary !h-7 !px-2.5 !text-[11px]">${g.is_archived ? 'Restore' : 'Archive'}</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>`
+      : '<div class="inset-stage text-center py-10 text-sm text-[#5c5c5c]">No research projects yet. Click "New project" above to start.</div>';
+  } catch (err) {
+    el.innerHTML = `<div class="framed-panel p-6 text-sm text-[#991b1b]">Failed to load projects: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function toggleArchiveProject(groupId, archived) {
+  try {
+    const resp = await authFetch(`/api/groups/${groupId}/archive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ archived }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.success) throw new Error(data.detail || 'Could not update project');
+    await Promise.all([loadGroups(), loadProjectsView(), loadWorkspacePlan()]);
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function runGapAnalysis(groupId = null) {
+  if (!authState.token) {
+    openAuthModal('login', 'Sign in to run evidence-supported research gap analysis.');
+    return;
+  }
+  const targetGroupId = groupId !== null ? groupId : (activeGroupFilter !== 'all' && activeGroupFilter !== 'ungrouped' ? Number(activeGroupFilter) : null);
+  try {
+    const resp = await authFetch('/api/projects/analyze-gaps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ group_id: targetGroupId, idempotency_key: `gaps_${targetGroupId || 'all'}_${papersCache.length}` }),
+    });
+    const data = await resp.json();
+    if (resp.status === 402) {
+      alert(`${data.detail}\n\nVisit Settings to upgrade to the Researcher (₹499/month) plan.`);
       return;
     }
-    if (!resp.ok || !data.success) {
-      throw new Error(data.detail || 'Could not update workspace plan');
-    }
-    if (data.user) {
-      setAuthSession(authState.token, data.user);
-    }
-    workspacePlanState = {
-      success: true,
-      plan: data.plan,
-      usage: data.usage,
-      available_plans: workspacePlanState?.available_plans || null,
-    };
-    renderWorkspacePlan();
+    if (!resp.ok || !data.success) throw new Error(data.detail || 'Gap analysis failed');
+
+    const a = data.analysis;
+    document.getElementById('modal-title').textContent = `Research Gap Analysis · ${a.topic}`;
+    document.getElementById('modal-content').innerHTML = `
+      <div class="space-y-4 text-[13px]">
+        <div class="bg-[#f4f3f4] rounded-xl p-4 text-[#141314]">${escapeHtml(a.summary)}</div>
+        <div class="framed-panel p-4 space-y-2">
+          <h4 class="font-display font-medium text-[#141314]">Author-Reported Limitations Across Studies (${(a.author_reported_gaps || []).length})</h4>
+          ${(a.author_reported_gaps || []).length
+            ? a.author_reported_gaps.map((g) => `<div class="border-b border-[#ececef] last:border-0 pb-2"><strong>${escapeHtml(g.citation)}:</strong> <span class="text-[#454545]">${escapeHtml(g.limitation)}</span></div>`).join('')
+            : '<p class="text-xs text-[#5c5c5c]">No explicit author-reported limitations recorded in the selected studies.</p>'
+          }
+        </div>
+        <div class="framed-panel p-4 space-y-2">
+          <h4 class="font-display font-medium text-[#141314]">Inferred Cross-Study Observations (${(a.inferred_cross_study_observations || []).length})</h4>
+          ${(a.inferred_cross_study_observations || []).length
+            ? a.inferred_cross_study_observations.map((obs) => `<div class="text-xs text-[#854d0e] bg-[#fefce8] rounded-lg p-2.5">${escapeHtml(obs.observation)}</div>`).join('')
+            : '<p class="text-xs text-[#5c5c5c]">No cross-study corpus gaps flagged.</p>'
+          }
+        </div>
+      </div>
+    `;
+    document.getElementById('details-modal').classList.remove('hidden');
   } catch (err) {
-    alert(`Plan update failed: ${err.message}`);
+    alert(`Gap analysis failed: ${err.message}`);
+  }
+}
+
+async function openCitationsModal(style = 'bibtex') {
+  if (!authState.token) {
+    openAuthModal('login', 'Sign in to export structured citations.');
+    return;
+  }
+  const targetGroupId = activeGroupFilter !== 'all' && activeGroupFilter !== 'ungrouped' ? Number(activeGroupFilter) : null;
+  try {
+    const resp = await authFetch('/api/papers/citations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ group_id: targetGroupId, style }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.success) throw new Error(data.detail || 'Citation generation failed');
+
+    document.getElementById('modal-title').textContent = `Citation Manager (${style.toUpperCase()})`;
+    document.getElementById('modal-content').innerHTML = `
+      <div class="space-y-3 text-[13px]">
+        <div class="flex flex-wrap gap-2">
+          ${['bibtex', 'apa', 'ieee', 'ris'].map((s) => `<button type="button" onclick="openCitationsModal('${s}')" class="${s === style ? 'btn-pill-primary' : 'btn-pill-secondary'} !h-8 !px-3.5 !text-xs">${s.toUpperCase()}</button>`).join('')}
+        </div>
+        <textarea readonly rows="12" class="w-full rounded-xl p-3 font-mono text-xs">${escapeHtml(data.citations || 'No papers in selection.')}</textarea>
+      </div>
+    `;
+    document.getElementById('details-modal').classList.remove('hidden');
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function deleteAccountData() {
+  if (!authState.token) return;
+  if (!confirm('Delete your ReFlow account and ALL saved papers, research projects, and exports permanently?')) return;
+  try {
+    const resp = await authFetch('/api/auth/account', { method: 'DELETE' });
+    const data = await resp.json();
+    if (!resp.ok || !data.success) throw new Error(data.detail || 'Could not delete account');
+    clearAuthSession();
+    alert('Your account and personal research data have been deleted.');
+    switchTab('discover');
+  } catch (err) {
+    alert(`Account deletion failed: ${err.message}`);
   }
 }
 
@@ -2777,6 +3175,10 @@ async function openCompareSelectedModal() {
       openAuthModal('login', data.detail || 'Session expired. Please sign in.');
       return;
     }
+    if (resp.status === 402) {
+      alert(`${data.detail}\n\nVisit Settings to upgrade to Student (₹199/month) or Researcher (₹499/month).`);
+      return;
+    }
     if (!resp.ok || !data.success) {
       throw new Error(data.detail || 'Failed to compare papers');
     }
@@ -2838,8 +3240,13 @@ function handleInitialUrlParams() {
     const tab = (params.get('tab') || '').trim();
     const doi = (params.get('doi') || '').trim();
     const q = (params.get('q') || '').trim();
+    const action = (params.get('action') || '').trim();
 
-    if (tab && ['discover', 'venues', 'evaluator', 'table', 'settings'].includes(tab)) {
+    if (action === 'signin' && !authState.token) {
+      openAuthModal('login', 'Sign in to access your private research workflow.');
+    }
+
+    if (tab && ['dashboard', 'projects', 'discover', 'venues', 'evaluator', 'table', 'settings'].includes(tab)) {
       switchTab(tab);
     }
 

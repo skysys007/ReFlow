@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=1">
   <title>ReFlow — Complete Research Workflow Workspace</title>
   <script>
@@ -48,6 +49,12 @@
       </a>
 
       <nav class="app-nav" aria-label="Workspace navigation">
+        <button id="tab-dashboard-btn" onclick="switchTab('dashboard')" class="nav-tab">
+          <span>Dashboard</span>
+        </button>
+        <button id="tab-projects-btn" onclick="switchTab('projects')" class="nav-tab">
+          <span>Research Projects</span>
+        </button>
         <button id="tab-discover-btn" onclick="switchTab('discover')" class="nav-tab-active">
           <span>Find Papers</span>
         </button>
@@ -64,8 +71,8 @@
       </nav>
 
       <div class="flex items-center gap-2 shrink-0">
-        <a href="/directory" class="btn-pill-secondary !h-9 !px-4 !text-[13px] hidden md:inline-flex">Directory</a>
-        <a href="/landing.html" class="btn-pill-secondary !h-9 !px-4 !text-[13px] hidden lg:inline-flex">Overview</a>
+        <a href="/papers" class="btn-pill-secondary !h-9 !px-4 !text-[13px] hidden md:inline-flex">Public Directory</a>
+        <a href="/landing.html" class="btn-pill-secondary !h-9 !px-4 !text-[13px] hidden xl:inline-flex">Overview</a>
         <div id="auth-header-controls" class="flex items-center gap-2">
           <button id="header-signin-btn" type="button" onclick="openAuthModal('login')" class="btn-pill-secondary !h-9 !px-4 !text-[12.5px]">Sign in</button>
         </div>
@@ -83,6 +90,55 @@
 
   <!-- Main Workspace -->
   <main class="flex-1 w-full max-w-[1360px] mx-auto px-6 py-12 md:py-16">
+
+    <!-- ============================================================ -->
+    <!-- DASHBOARD OVERVIEW                                           -->
+    <!-- ============================================================ -->
+    <section id="tab-dashboard" class="hidden space-y-8">
+      <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div class="space-y-2">
+          <h1 class="font-display text-[40px] sm:text-[48px] font-medium text-[#141314] leading-[1.04] tracking-[-0.03em]">
+            Workspace dashboard
+          </h1>
+          <p class="text-[16px] text-[#454545]">Monitor your active research projects, subscription allowances, and workflow progress.</p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" onclick="switchTab('projects')" class="btn-pill-secondary !h-9 !px-4 !text-xs">Manage projects</button>
+          <button type="button" onclick="switchTab('evaluator')" class="btn-pill-primary !h-9 !px-4 !text-xs">Evaluate paper</button>
+        </div>
+      </div>
+
+      <div id="dashboard-content" class="space-y-6">
+        <div class="inset-stage text-center py-10 space-y-3">
+          <p class="font-display text-lg font-medium text-[#141314]">Sign in to access your research dashboard</p>
+          <p class="text-[13.5px] text-[#5c5c5c] max-w-md mx-auto">Track saved papers, project limits, automated extraction allowances, and synthesis outputs in your private account.</p>
+          <button type="button" onclick="openAuthModal('login', 'Sign in to view your workspace dashboard.')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- RESEARCH PROJECTS                                            -->
+    <!-- ============================================================ -->
+    <section id="tab-projects" class="hidden space-y-8">
+      <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div class="space-y-2">
+          <h1 class="font-display text-[40px] sm:text-[48px] font-medium text-[#141314] leading-[1.04] tracking-[-0.03em]">
+            Research projects
+          </h1>
+          <p class="text-[16px] text-[#454545]">Create, rename, archive, and synthesize projects with citations and evidence-supported research gap analysis.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="inline-flex items-center gap-2 text-xs text-[#5c5c5c] px-2">
+            <input type="checkbox" id="projects-include-archived" onchange="loadProjectsView()" />
+            Show archived
+          </label>
+          <button type="button" onclick="openGroupModal()" class="btn-pill-primary !h-9 !px-4 !text-xs">New project</button>
+        </div>
+      </div>
+
+      <div id="projects-panel-content" class="space-y-6"></div>
+    </section>
 
     <!-- ============================================================ -->
     <!-- TAB 1: FIND, ORGANIZE & REVIEW PAPERS                        -->
@@ -616,6 +672,9 @@
               </div>
             </div>
             <div class="md:col-span-2 lg:col-span-3 space-y-1.5"><label class="font-medium text-[#454545]">Relevance</label><input type="text" id="field-relevance" class="w-full rounded-lg p-2.5"></div>
+            <div class="space-y-1.5"><label class="font-medium text-[#454545]">Tags <span class="text-[#5c5c5c] font-normal">(comma-separated)</span></label><input type="text" id="field-tags" class="w-full rounded-lg p-2.5" placeholder="e.g. baseline, clinical-trial, ml"></div>
+            <div class="md:col-span-1 lg:col-span-2 space-y-1.5"><label class="font-medium text-[#454545]">Private research notes</label><input type="text" id="field-notes" class="w-full rounded-lg p-2.5" placeholder="Personal annotations for this study..."></div>
+            <div id="eval-duplicate-banner" class="hidden md:col-span-2 lg:col-span-3 rounded-xl px-4 py-2.5 bg-[#fefce8] border border-[#f5e19d] text-[#854d0e] text-xs"></div>
             <div class="md:col-span-2 lg:col-span-3 space-y-1.5"><label class="font-medium text-[#454545]">Methodology</label><textarea id="field-methodology" rows="2" class="w-full rounded-lg p-2.5"></textarea></div>
             <div class="md:col-span-2 lg:col-span-3 space-y-1.5"><label class="font-medium text-[#454545]">Result</label><textarea id="field-result" rows="2" class="w-full rounded-lg p-2.5"></textarea></div>
             <div class="md:col-span-2 lg:col-span-3 space-y-1.5"><label class="font-medium text-[#454545]">Limitations</label><textarea id="field-limitations" rows="2" class="w-full rounded-lg p-2.5"></textarea></div>
@@ -637,6 +696,8 @@
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <button id="compare-selected-btn" onclick="openCompareSelectedModal()" disabled class="btn-pill-secondary !h-9 !px-4 !text-xs disabled:opacity-40">Compare (0)</button>
+          <button id="gap-analysis-btn" onclick="runGapAnalysis()" class="btn-pill-secondary !h-9 !px-4 !text-xs">Identify Gaps</button>
+          <button id="citations-export-btn" onclick="openCitationsModal()" class="btn-pill-secondary !h-9 !px-4 !text-xs">Citations</button>
           <button onclick="exportData('xlsx')" class="btn-pill-secondary !h-9 !px-4 !text-xs">Excel</button>
           <button onclick="exportData('csv')" class="btn-pill-secondary !h-9 !px-4 !text-xs">CSV</button>
           <button onclick="exportData('markdown')" class="btn-pill-secondary !h-9 !px-4 !text-xs">Markdown</button>
@@ -667,9 +728,23 @@
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="relative w-full sm:w-80">
-            <i data-lucide="search" class="w-4 h-4 text-[#5c5c5c] absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-            <input type="text" id="table-search-input" oninput="filterTable()" class="w-full h-9 rounded-full pl-10 pr-4 text-[13px]" placeholder="Filter saved papers...">
+          <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+            <div class="relative w-full sm:w-72">
+              <i data-lucide="search" class="w-4 h-4 text-[#5c5c5c] absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+              <input type="text" id="table-search-input" oninput="filterTable()" class="w-full h-9 rounded-full pl-10 pr-4 text-[13px]" placeholder="Filter saved papers, tags, notes...">
+            </div>
+            <select id="table-quartile-filter" onchange="filterTable()" class="h-9 rounded-full px-3 text-xs">
+              <option value="all">All quartiles</option>
+              <option value="Q1">Q1 only</option>
+              <option value="Q2">Q2 only</option>
+              <option value="Q3">Q3 only</option>
+              <option value="Q4">Q4 only</option>
+            </select>
+            <select id="table-sort-select" onchange="filterTable()" class="h-9 rounded-full px-3 text-xs">
+              <option value="newest">Newest first</option>
+              <option value="year_desc">Publication year</option>
+              <option value="title">Title (A–Z)</option>
+            </select>
           </div>
           <span id="review-sync-pill" class="neutral-pill">Not signed in</span>
         </div>
@@ -724,43 +799,67 @@
         <button type="button" onclick="openAuthModal('login', 'Sign in to manage your API keys and export settings.')" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Sign in / Create account</button>
       </div>
 
-      <div id="settings-panel-wrap" class="inset-stage">
-        <div class="framed-panel">
-          <div class="framed-head">
-            <span>API configuration</span>
-            <span class="neutral-pill">Stored locally</span>
-          </div>
-          <div class="p-6 space-y-5 text-[13px]">
-            <div class="space-y-1.5">
-              <div class="flex justify-between gap-2">
-                <label class="font-medium text-[#141314]">OpenAlex API Key</label>
-                <span id="openalex-status-label" class="text-[#5c5c5c] text-xs tabular-nums"></span>
-              </div>
-              <input type="password" id="settings-openalex-key" class="w-full rounded-lg p-3 text-sm" placeholder="Optional personal key...">
-              <p class="text-xs text-[#5c5c5c]">Free tier from openalex.org/settings/api for 1,000+ daily searches.</p>
+      <div id="settings-panel-wrap" class="space-y-6">
+        <div id="subscription-panel" class="inset-stage space-y-4">
+          <div class="framed-panel">
+            <div class="framed-head">
+              <span>Subscription &amp; monthly usage</span>
+              <span id="settings-plan-pill" class="status-pill"><span class="dot"></span>Free · ₹0/month</span>
             </div>
-
-            <div class="space-y-1.5 pt-3 border-t border-[#ececef]">
-              <div class="flex justify-between gap-2">
-                <label class="font-medium text-[#141314]">Elsevier / Scopus API Key</label>
-                <span id="elsevier-status-label" class="text-[#5c5c5c] text-xs tabular-nums"></span>
-              </div>
-              <input type="password" id="settings-elsevier-key" class="w-full rounded-lg p-3 text-sm" placeholder="Optional Elsevier key...">
-              <p class="text-xs text-[#5c5c5c]">Unlocks official CiteScore and SNIP metrics via api.elsevier.com.</p>
-            </div>
-
-            <div class="space-y-1.5 pt-3 border-t border-[#ececef]">
-              <div class="flex justify-between gap-2">
-                <label class="font-medium text-[#141314]">Google Gemini API Key</label>
-                <span id="gemini-status-label" class="text-[#5c5c5c] text-xs tabular-nums"></span>
-              </div>
-              <input type="password" id="settings-gemini-key" class="w-full rounded-lg p-3 text-sm" placeholder="AIzaSy...">
-              <p class="text-xs text-[#5c5c5c]">Enables vision parsing for screenshots and abstract section extraction.</p>
+            <div id="settings-subscription-body" class="p-6 space-y-4 text-[13px]">
+              <p class="text-[#5c5c5c]">Loading plan allowances...</p>
             </div>
           </div>
-          <div class="framed-foot">
-            <span>Changes apply immediately to future requests.</span>
-            <button onclick="saveSettings()" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Save settings</button>
+        </div>
+
+        <div class="inset-stage">
+          <div class="framed-panel">
+            <div class="framed-head">
+              <span>API configuration</span>
+              <span class="neutral-pill">Stored locally</span>
+            </div>
+            <div class="p-6 space-y-5 text-[13px]">
+              <div class="space-y-1.5">
+                <div class="flex justify-between gap-2">
+                  <label class="font-medium text-[#141314]">OpenAlex API Key</label>
+                  <span id="openalex-status-label" class="text-[#5c5c5c] text-xs tabular-nums"></span>
+                </div>
+                <input type="password" id="settings-openalex-key" class="w-full rounded-lg p-3 text-sm" placeholder="Optional personal key...">
+                <p class="text-xs text-[#5c5c5c]">Free tier from openalex.org/settings/api for 1,000+ daily searches.</p>
+              </div>
+
+              <div class="space-y-1.5 pt-3 border-t border-[#ececef]">
+                <div class="flex justify-between gap-2">
+                  <label class="font-medium text-[#141314]">Elsevier / Scopus API Key</label>
+                  <span id="elsevier-status-label" class="text-[#5c5c5c] text-xs tabular-nums"></span>
+                </div>
+                <input type="password" id="settings-elsevier-key" class="w-full rounded-lg p-3 text-sm" placeholder="Optional Elsevier key...">
+                <p class="text-xs text-[#5c5c5c]">Unlocks official CiteScore and SNIP metrics via api.elsevier.com.</p>
+              </div>
+
+              <div class="space-y-1.5 pt-3 border-t border-[#ececef]">
+                <div class="flex justify-between gap-2">
+                  <label class="font-medium text-[#141314]">Google Gemini API Key</label>
+                  <span id="gemini-status-label" class="text-[#5c5c5c] text-xs tabular-nums"></span>
+                </div>
+                <input type="password" id="settings-gemini-key" class="w-full rounded-lg p-3 text-sm" placeholder="AIzaSy...">
+                <p class="text-xs text-[#5c5c5c]">Enables vision parsing for screenshots and abstract section extraction.</p>
+              </div>
+            </div>
+            <div class="framed-foot">
+              <span>Changes apply immediately to future requests.</span>
+              <button onclick="saveSettings()" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Save settings</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="inset-stage">
+          <div class="framed-panel p-5 flex flex-wrap items-center justify-between gap-4">
+            <div class="space-y-1">
+              <div class="font-display text-[15px] font-medium text-[#141314]">Account &amp; personal research data</div>
+              <p class="text-xs text-[#5c5c5c]">Permanently delete your account, saved papers, research projects, and exported workspace files.</p>
+            </div>
+            <button type="button" onclick="deleteAccountData()" class="btn-pill-secondary !h-9 !px-4 !text-xs !text-[#991b1b] hover:!border-[#f3c8c8]">Delete account &amp; data</button>
           </div>
         </div>
       </div>
@@ -869,7 +968,7 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=21"></script>
+  <script src="/js/app.js?v=22"></script>
   <script>document.addEventListener('DOMContentLoaded', () => { if (window.lucide) lucide.createIcons(); });</script>
 </body>
 </html>

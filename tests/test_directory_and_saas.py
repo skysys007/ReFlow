@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,7 @@ from fastapi.testclient import TestClient
 import app.config as config_mod
 import app.database as db_mod
 import app.directory as dir_mod
+import app.plans as plans_mod
 import app.server as server_mod
 
 
@@ -32,7 +34,7 @@ class DirectoryAndSaasTestCase(unittest.TestCase):
         config_mod.CONFIG_FILE = self.orig_config_file
         self.tmpdir.cleanup()
 
-    def _register(self, email: str, name: str = "Researcher", password: str = "secret123") -> dict:
+    def _register(self, email: str, name: str = "Researcher", password: str = "secret123") -> tuple[dict, dict]:
         resp = self.client.post(
             "/api/auth/register",
             json={"email": email, "name": name, "password": password},
@@ -40,165 +42,144 @@ class DirectoryAndSaasTestCase(unittest.TestCase):
         self.assertEqual(resp.status_code, 200, resp.text)
         data = resp.json()
         self.assertEqual(data["user"]["plan"], "free")
-        return {"Authorization": f"Bearer {data['token']}"}
+        return {"Authorization": f"Bearer {data['token']}"}, data["user"]
 
-    def test_public_directory_pages_seo_and_api(self):
-        # Directory home
-        home_resp = self.client.get("/directory")
-        self.assertEqual(home_resp.status_code, 200)
-        html = home_resp.text
-        self.assertIn("<title>", html)
-        self.assertIn('<meta name="description"', html)
-        self.assertIn('<link rel="canonical"', html)
-        self.assertIn("application/ld+json", html)
-        self.assertIn("/directory/category/medicine", html)
-        self.assertIn("/directory/collection/clinical-ai-medical-informatics", html)
+    def test_public_directory_routes_seo_journals_conferences_and_cache(self):
+        # 1. Core public pages and required vertical topics
+        for path in [
+            "/papers",
+            "/papers/hypertension-ml-indonesia",
+            "/topics",
+            "/topics/machine-learning",
+            "/topics/healthcare",
+            "/topics/medicine",
+            "/journals",
+            "/conferences",
+            "/collections",
+            "/collections/clinical-ai-medical-informatics",
+            "/directory",
+        ]:
+            resp = self.client.get(path)
+            self.assertEqual(resp.status_code, 200, f"Failed on {path}")
+            self.assertIn("<title>", resp.text)
+            self.assertIn('<meta name="description"', resp.text)
+            self.assertIn('<link rel="canonical"', resp.text)
+            self.assertIn('property="og:title"', resp.text)
 
-        # Directory search query on SSR page and JSON API (mock remote search so tests run offline)
-        with patch.object(dir_mod, "search_papers", return_value={"provider": "openalex", "results": []}):
-            q_resp = self.client.get("/directory?q=hypertension")
-            self.assertEqual(q_resp.status_code, 200)
-            self.assertIn("hypertension", q_resp.text.lower())
-
-            api_search = self.client.get("/api/directory/search?q=hypertension")
-            self.assertEqual(api_search.status_code, 200)
-            search_data = api_search.json()
-            self.assertTrue(search_data["success"])
-            self.assertGreaterEqual(len(search_data["local_matches"]), 1)
-
-        # Category page
-        cat_resp = self.client.get("/directory/category/medicine")
-        self.assertEqual(cat_resp.status_code, 200)
-        self.assertIn("Medicine", cat_resp.text)
-        self.assertIn('<link rel="canonical"', cat_resp.text)
-
-        # Curated collection page
-        col_resp = self.client.get("/directory/collection/clinical-ai-medical-informatics")
-        self.assertEqual(col_resp.status_code, 200)
-        self.assertIn("Clinical AI", col_resp.text)
-
-        # Curated paper detail page with conversion CTA to private evaluator
-        paper_resp = self.client.get("/directory/paper/hypertension-ml-indonesia")
+        # 2. Paper detail page SEO, related papers & conversion CTA
+        paper_resp = self.client.get("/papers/hypertension-ml-indonesia")
         self.assertEqual(paper_resp.status_code, 200)
         self.assertIn("10.1007/s10916-025-02253-5", paper_resp.text)
+        self.assertIn("ScholarlyArticle", paper_resp.text)
+        self.assertIn("Related Research Papers", paper_resp.text)
         self.assertIn("/?tab=evaluator&doi=", paper_resp.text)
-        self.assertIn("application/ld+json", paper_resp.text)
+        self.assertIn('<meta name="robots" content="index, follow"', paper_resp.text)
 
-        # Unknown slugs return 404
-        self.assertEqual(self.client.get("/directory/category/does-not-exist").status_code, 404)
-        self.assertEqual(self.client.get("/directory/collection/does-not-exist").status_code, 404)
-        self.assertEqual(self.client.get("/directory/paper/does-not-exist").status_code, 404)
+        # 3. Filtered search combinations set noindex, follow to prevent thin-page bloat
+        with patch.object(dir_mod, "search_papers", return_value={"provider": "openalex", "results": []}):
+            filtered_resp = self.client.get("/papers?q=hypertension&quartile=Q1")
+            self.assertEqual(filtered_resp.status_code, 200)
+            self.assertIn('<meta name="robots" content="noindex, follow"', filtered_resp.text)
 
-        # Catalog JSON
-        cat_api = self.client.get("/api/directory/catalog")
-        self.assertEqual(cat_api.status_code, 200)
-        cat_json = cat_api.json()
-        self.assertTrue(cat_json["success"])
-        self.assertGreaterEqual(len(cat_json["categories"]), 10)
-        self.assertGreaterEqual(len(cat_json["collections"]), 5)
-        self.assertGreaterEqual(len(cat_json["papers"]), 1)
+            api_papers = self.client.get("/api/directory/papers?q=hypertension&quartile=Q1")
+            self.assertEqual(api_papers.status_code, 200)
+            self.assertGreaterEqual(api_papers.json()["total"], 1)
 
-        # Sitemap & robots.txt
-        sitemap = self.client.get("/sitemap.xml")
-        self.assertEqual(sitemap.status_code, 200)
-        self.assertIn("/directory/paper/hypertension-ml-indonesia", sitemap.text)
-        robots = self.client.get("/robots.txt")
-        self.assertEqual(robots.status_code, 200)
-        self.assertIn("Sitemap:", robots.text)
+        # 4. Journals directory + journal profile page + Conferences directory
+        journals_api = self.client.get("/api/directory/journals?quartile=Q1")
+        self.assertEqual(journals_api.status_code, 200)
+        journals_list = journals_api.json()["journals"]
+        self.assertGreaterEqual(len(journals_list), 1)
+        first_slug = journals_list[0]["slug"]
+        j_page = self.client.get(f"/journals/{first_slug}")
+        self.assertEqual(j_page.status_code, 200)
+        self.assertIn("Periodical", j_page.text)
 
-    def test_public_directory_doi_fallback_page(self):
+        confs_api = self.client.get("/api/directory/conferences?rank=A*")
+        self.assertEqual(confs_api.status_code, 200)
+        self.assertGreaterEqual(confs_api.json()["total"], 1)
+
+        # 5. Unknown slugs return 404
+        self.assertEqual(self.client.get("/papers/does-not-exist").status_code, 404)
+        self.assertEqual(self.client.get("/topics/does-not-exist").status_code, 404)
+        self.assertEqual(self.client.get("/journals/999999999-missing").status_code, 404)
+
+        # 6. Public DOI fallback populates DB cache so second lookup hits cache without remote API call
         mock_work = {
-            "title": "Synthetic Validation Paper for Public Directory",
-            "author": "Ada Lovelace, Alan Turing",
-            "journal": "Journal of Medical Systems",
-            "year": "2025",
-            "doi": "10.5555/reflow-directory-test",
-            "issn": "0148-5598",
-            "abstract": "We study clinical decision support validation across multi-center cohorts.",
-            "cited_by_count": 14,
+            "title": "Cached Public Metadata Paper",
+            "author": "Ada Lovelace",
+            "journal": "Nature",
+            "year": "2024",
+            "doi": "10.5555/cached-doi-test",
+            "issn": "0028-0836",
+            "abstract": "Testing public metadata cache behavior.",
+            "cited_by_count": 20,
             "is_oa": True,
         }
-        with patch.object(dir_mod, "search_openalex_work", return_value=mock_work), \
+        with patch.object(dir_mod, "search_openalex_work", return_value=mock_work) as mock_oa, \
              patch.object(dir_mod, "search_crossref", return_value=None):
-            resp = self.client.get("/directory/paper?doi=10.5555/reflow-directory-test")
-            self.assertEqual(resp.status_code, 200)
-            self.assertIn("Synthetic Validation Paper for Public Directory", resp.text)
-            self.assertIn("/?tab=evaluator&doi=10.5555/reflow-directory-test", resp.text)
+            first = self.client.get("/directory/paper?doi=10.5555/cached-doi-test")
+            second = self.client.get("/directory/paper?doi=10.5555/cached-doi-test")
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(second.status_code, 200)
+            self.assertEqual(mock_oa.call_count, 1)
 
-    def test_workspace_plan_quotas_upgrade_and_paper_comparison(self):
-        headers = self._register("saas@example.edu", "SaaS Researcher")
-        other_headers = self._register("other@example.edu", "Other Researcher")
+        # 7. Sitemap & robots.txt boundaries
+        sitemap = self.client.get("/sitemap.xml")
+        self.assertEqual(sitemap.status_code, 200)
+        self.assertIn("/papers/hypertension-ml-indonesia", sitemap.text)
+        self.assertIn("/topics/machine-learning", sitemap.text)
+        self.assertIn("/journals", sitemap.text)
+        self.assertIn("/conferences", sitemap.text)
+        self.assertNotIn("?tab=", sitemap.text)
 
-        # 1. Check initial Free plan & usage
-        plan_resp = self.client.get("/api/workspace/plan", headers=headers)
-        self.assertEqual(plan_resp.status_code, 200)
-        plan_data = plan_resp.json()
-        self.assertEqual(plan_data["plan"]["id"], "free")
-        self.assertEqual(plan_data["plan"]["max_projects"], 5)
-        self.assertEqual(plan_data["plan"]["max_papers"], 50)
-        self.assertEqual(plan_data["usage"]["projects_used"], 0)
-        self.assertEqual(plan_data["usage"]["papers_used"], 0)
+        robots = self.client.get("/robots.txt")
+        self.assertEqual(robots.status_code, 200)
+        self.assertIn("Disallow: /api/", robots.text)
+        self.assertIn("Disallow: /?", robots.text)
 
-        # 2. Enforce Free plan project quota (max 5 projects)
-        for idx in range(5):
-            r = self.client.post(
-                "/api/groups",
-                json={"name": f"Topic {idx + 1}", "description": "Test group"},
-                headers=headers,
-            )
+    def test_three_tier_plans_quotas_billing_webhooks_and_downgrade_safety(self):
+        headers, user = self._register("student_upgrade@example.edu", "Priya Sharma")
+
+        # 1. Public plan catalog exposes Free (0), Student (199), Researcher (499)
+        plans_resp = self.client.get("/api/plans")
+        self.assertEqual(plans_resp.status_code, 200)
+        plans_by_id = {p["id"]: p for p in plans_resp.json()["plans"]}
+        self.assertEqual(plans_by_id["free"]["price_inr"], 0)
+        self.assertEqual(plans_by_id["student"]["price_inr"], 199)
+        self.assertEqual(plans_by_id["researcher"]["price_inr"], 499)
+
+        # Dynamic config adjustment works cleanly without code edits
+        updated_cfg = plans_mod.configure_plan("student", price_inr=199, limits={"max_projects": 15})
+        self.assertEqual(updated_cfg["limits"]["max_projects"], 15)
+
+        # 2. Enforce Free plan project quota (max 3 projects)
+        created_ids = []
+        for idx in range(3):
+            r = self.client.post("/api/groups", json={"name": f"Project {idx + 1}"}, headers=headers)
             self.assertEqual(r.status_code, 200, r.text)
+            created_ids.append(r.json()["group"]["id"])
 
-        over_quota = self.client.post(
-            "/api/groups",
-            json={"name": "Topic 6"},
-            headers=headers,
-        )
-        self.assertEqual(over_quota.status_code, 402)
-        self.assertIn("Free workspace limit reached (5 personal research projects)", over_quota.json()["detail"])
+        over_proj = self.client.post("/api/groups", json={"name": "Project 4"}, headers=headers)
+        self.assertEqual(over_proj.status_code, 402)
+        self.assertEqual(over_proj.json()["code"], "project_limit_reached")
 
-        # 3. Invalid plan update rejected; valid upgrade to Pro lifts quota
-        bad_plan = self.client.post(
-            "/api/workspace/plan",
-            json={"plan": "enterprise"},
-            headers=headers,
-        )
-        self.assertEqual(bad_plan.status_code, 400)
-
-        upgrade = self.client.post(
-            "/api/workspace/plan",
-            json={"plan": "pro"},
-            headers=headers,
-        )
-        self.assertEqual(upgrade.status_code, 200)
-        self.assertEqual(upgrade.json()["plan"]["id"], "pro")
-        self.assertIsNone(upgrade.json()["plan"]["max_projects"])
-
-        sixth_group = self.client.post(
-            "/api/groups",
-            json={"name": "Topic 6"},
-            headers=headers,
-        )
-        self.assertEqual(sixth_group.status_code, 200, sixth_group.text)
-        gid = sixth_group.json()["group"]["id"]
-
-        # 4. Enforce Free plan saved-paper quota (50 papers) on another user or downgrade
-        downgrade = self.client.post("/api/workspace/plan", json={"plan": "free"}, headers=headers)
-        self.assertEqual(downgrade.status_code, 200)
-
-        # Save 2 papers for comparison testing
+        # 3. Free plan gates Paper Comparison (requires Student 199+) and Gap Identification (requires Researcher 499)
         p1 = self.client.post(
             "/api/papers",
             json={
-                "title": "Paper Alpha",
-                "author": "Author A",
-                "journal": "Journal of Biomedical Informatics",
+                "title": "Transformer ICU Study",
+                "author": "A. Rao",
+                "journal": "Journal of Medical Systems",
                 "year": "2024",
-                "doi": "10.1000/alpha",
-                "group_id": gid,
-                "methodology": "Cohort study on 1,200 ICU patients using XGBoost.",
-                "result": "Achieved AUROC 0.89 on temporal split.",
-                "limitations": "Single-center ICU cohort.",
-                "relevance": "Baseline benchmark for ICU triage.",
+                "doi": "10.1000/icu-1",
+                "group_id": created_ids[0],
+                "tags": "clinical, transformer",
+                "notes": "Single hospital EHR cohort",
+                "methodology": "Retrospective study across 1,200 ICU admissions using LightGBM.",
+                "result": "Achieved AUROC 0.88 on held-out temporal test split.",
+                "limitations": "Evaluated in a single tertiary hospital ICU cohort.",
+                "relevance": "Baseline ICU benchmark.",
                 "scimago_quartile": "Q1",
             },
             headers=headers,
@@ -206,16 +187,17 @@ class DirectoryAndSaasTestCase(unittest.TestCase):
         p2 = self.client.post(
             "/api/papers",
             json={
-                "title": "Paper Beta",
-                "author": "Author B",
-                "journal": "Journal of Medical Systems",
+                "title": "Outpatient Triage Validation",
+                "author": "B. Patel",
+                "journal": "BMC Medical Informatics",
                 "year": "2025",
-                "doi": "10.1000/beta",
-                "group_id": gid,
-                "methodology": "Cross-sectional survey with logistic regression.",
-                "result": "Identified 3 significant clinical risk predictors.",
+                "doi": "10.1000/out-2",
+                "group_id": created_ids[0],
+                "tags": "triage, validation",
+                "methodology": "Multi-center survey and logistic regression across 3 clinics.",
+                "result": "Calibration slope 0.94 across external clinics.",
                 "limitations": "Not explicitly reported in the available source.",
-                "relevance": "Outpatient risk baseline.",
+                "relevance": "External validation baseline.",
                 "scimago_quartile": "Q2",
             },
             headers=headers,
@@ -225,53 +207,149 @@ class DirectoryAndSaasTestCase(unittest.TestCase):
         p1_id = p1.json()["paper_id"]
         p2_id = p2.json()["paper_id"]
 
-        # Paper from other user cannot be compared by first user
-        other_paper = self.client.post(
-            "/api/papers",
-            json={
-                "title": "Other User Paper",
-                "author": "Other Author",
-                "journal": "Nature",
-                "year": "2024",
-                "methodology": "Case study",
-                "result": "Baseline result",
-                "limitations": "Not explicitly reported in the available source.",
-                "relevance": "Out of scope",
-            },
-            headers=other_headers,
-        )
-        self.assertEqual(other_paper.status_code, 200)
-        other_id = other_paper.json()["paper_id"]
+        cmp_free = self.client.post("/api/papers/compare", json={"paper_ids": [p1_id, p2_id]}, headers=headers)
+        self.assertEqual(cmp_free.status_code, 402)
 
-        # Too few papers rejected
-        too_few = self.client.post(
-            "/api/papers/compare",
-            json={"paper_ids": [p1_id]},
+        # Duplicate detection catches same DOI
+        dup_check = self.client.post("/api/papers/check-duplicate", json={"doi": "https://doi.org/10.1000/icu-1"}, headers=headers)
+        self.assertEqual(dup_check.status_code, 200)
+        self.assertTrue(dup_check.json()["is_duplicate"])
+
+        # 4. Extraction quota & idempotency protection
+        for i in range(3):
+            idem_resp = self.client.post(
+                "/api/papers/extract-from-search",
+                json={"title": "Test", "abstract": "Methods: Cohort of 50 patients.", "idempotency_key": "retry-key-1"},
+                headers=headers,
+            )
+            self.assertEqual(idem_resp.status_code, 200)
+        sub_after_retry = self.client.get("/api/subscription", headers=headers).json()
+        # Same idempotency key counted only once!
+        self.assertEqual(sub_after_retry["usage"]["extractions_used"], 1)
+
+        # 5. Test-mode checkout upgrade to Student (199) with idempotency replay check
+        chk1 = self.client.post(
+            "/api/billing/checkout",
+            json={"plan": "student", "idempotency_key": "chk_student_001"},
             headers=headers,
         )
-        self.assertEqual(too_few.status_code, 400)
+        self.assertEqual(chk1.status_code, 200, chk1.text)
+        self.assertEqual(chk1.json()["plan"]["id"], "student")
+        self.assertFalse(chk1.json()["idempotent_replay"])
 
-        # Cross-user paper access rejected
-        forbidden_cmp = self.client.post(
-            "/api/papers/compare",
-            json={"paper_ids": [p1_id, other_id]},
+        chk2 = self.client.post(
+            "/api/billing/checkout",
+            json={"plan": "student", "idempotency_key": "chk_student_001"},
             headers=headers,
         )
-        self.assertEqual(forbidden_cmp.status_code, 404)
+        self.assertEqual(chk2.status_code, 200)
+        self.assertTrue(chk2.json()["idempotent_replay"])
 
-        # Valid 2-paper comparison succeeds with structured fields
-        cmp_resp = self.client.post(
-            "/api/papers/compare",
-            json={"paper_ids": [p1_id, p2_id]},
+        # Student now unlocks side-by-side comparison & advanced tag/quartile filtering, but not Researcher gap identification
+        cmp_student = self.client.post("/api/papers/compare", json={"paper_ids": [p1_id, p2_id]}, headers=headers)
+        self.assertEqual(cmp_student.status_code, 200)
+        self.assertEqual(len(cmp_student.json()["papers"]), 2)
+
+        adv_filter = self.client.get("/api/papers?quartile=Q1&tag=clinical", headers=headers)
+        self.assertEqual(adv_filter.status_code, 200)
+        self.assertEqual([p["id"] for p in adv_filter.json()["papers"]], [p1_id])
+
+        gap_student = self.client.post("/api/projects/analyze-gaps", json={"group_id": created_ids[0]}, headers=headers)
+        self.assertEqual(gap_student.status_code, 402)
+
+        # 6. Signed webhook upgrades user to Researcher (499) idempotently; invalid signature rejected
+        webhook_payload = json.dumps({
+            "event_id": "evt_test_researcher_001",
+            "event_type": "invoice.paid",
+            "user_id": user["id"],
+            "plan_id": "researcher",
+            "provider_subscription_id": "sub_test_999",
+        }).encode("utf-8")
+        bad_wh = self.client.post(
+            "/api/billing/webhook",
+            content=webhook_payload,
+            headers={"X-ReFlow-Signature": "invalid-sig", "Content-Type": "application/json"},
+        )
+        self.assertEqual(bad_wh.status_code, 400)
+
+        sig = plans_mod.MockTestPaymentProvider().sign_payload(webhook_payload)
+        ok_wh = self.client.post(
+            "/api/billing/webhook",
+            content=webhook_payload,
+            headers={"X-ReFlow-Signature": sig, "Content-Type": "application/json"},
+        )
+        self.assertEqual(ok_wh.status_code, 200, ok_wh.text)
+        self.assertFalse(ok_wh.json()["duplicate_ignored"])
+
+        # Duplicate webhook event is safely ignored
+        dup_wh = self.client.post(
+            "/api/billing/webhook",
+            content=webhook_payload,
+            headers={"X-ReFlow-Signature": sig, "Content-Type": "application/json"},
+        )
+        self.assertEqual(dup_wh.status_code, 200)
+        self.assertTrue(dup_wh.json()["duplicate_ignored"])
+
+        # Researcher unlocks grounded Gap Identification & Citations
+        gap_res = self.client.post(
+            "/api/projects/analyze-gaps",
+            json={"group_id": created_ids[0], "idempotency_key": "gap-1"},
             headers=headers,
         )
-        self.assertEqual(cmp_resp.status_code, 200, cmp_resp.text)
-        cmp_data = cmp_resp.json()
-        self.assertTrue(cmp_data["success"])
-        self.assertEqual(len(cmp_data["papers"]), 2)
-        self.assertEqual(cmp_data["papers"][0]["group_name"], "Topic 6")
-        self.assertEqual(cmp_data["papers"][0]["scimago_quartile"], "Q1")
-        self.assertIn("XGBoost", cmp_data["papers"][0]["methodology"])
+        self.assertEqual(gap_res.status_code, 200, gap_res.text)
+        analysis = gap_res.json()["analysis"]
+        self.assertEqual(len(analysis["author_reported_gaps"]), 1)
+        self.assertIn("single tertiary hospital", analysis["author_reported_gaps"][0]["limitation"])
+        self.assertGreaterEqual(len(analysis["inferred_cross_study_observations"]), 1)
+
+        cite_res = self.client.post(
+            "/api/papers/citations",
+            json={"group_id": created_ids[0], "style": "bibtex"},
+            headers=headers,
+        )
+        self.assertEqual(cite_res.status_code, 200)
+        self.assertIn("@article{", cite_res.json()["citations"])
+
+        # 7. Archive & restore research project
+        arch = self.client.post(f"/api/groups/{created_ids[1]}/archive", json={"archived": True}, headers=headers)
+        self.assertEqual(arch.status_code, 200)
+        self.assertTrue(arch.json()["group"]["is_archived"])
+        active_groups = self.client.get("/api/groups", headers=headers).json()["groups"]
+        self.assertEqual(len(active_groups), 2)
+        all_groups = self.client.get("/api/groups?include_archived=true", headers=headers).json()["groups"]
+        self.assertEqual(len(all_groups), 3)
+
+        # 8. Downgrading/canceling never deletes existing data
+        cancel = self.client.post("/api/billing/subscription/cancel", json={"immediate": True}, headers=headers)
+        self.assertEqual(cancel.status_code, 200)
+        self.assertEqual(cancel.json()["plan"]["id"], "free")
+        preserved_papers = self.client.get("/api/papers", headers=headers).json()["papers"]
+        self.assertEqual(len(preserved_papers), 2)
+
+        # 9. Unsafe file upload rejected cleanly
+        bad_upload = self.client.post(
+            "/api/evaluate",
+            data={"input_type": "pdf"},
+            files={"file": ("malware.exe", b"MZ...", "application/octet-stream")},
+            headers=headers,
+        )
+        self.assertEqual(bad_upload.status_code, 400)
+
+        # 10. Account & personal data deletion removes all data & revokes access
+        del_acc = self.client.delete("/api/auth/account", headers=headers)
+        self.assertEqual(del_acc.status_code, 200)
+        me_after = self.client.get("/api/auth/me", headers=headers)
+        self.assertEqual(me_after.status_code, 401)
+
+    def test_navigation_seo_and_pricing_copy_in_html(self):
+        index_html = Path("static/index.html").read_text(encoding="utf-8")
+        self.assertIn('<meta name="robots" content="noindex, nofollow">', index_html)
+        for nav_label in ["Dashboard", "Research Projects", "Find Papers", "Journal Rankings", "Evaluate Input", "Literature Review"]:
+            self.assertIn(nav_label, index_html)
+
+        landing_html = Path("static/landing.html").read_text(encoding="utf-8")
+        for nav_label in ["/papers", "/topics", "/journals", "/conferences", "/collections", "₹0", "₹199", "₹499"]:
+            self.assertIn(nav_label, landing_html)
 
 
 if __name__ == "__main__":

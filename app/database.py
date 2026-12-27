@@ -1,8 +1,11 @@
 import csv
+import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -89,15 +92,27 @@ def init_db():
             name TEXT NOT NULL,
             password_hash TEXT NOT NULL,
             plan TEXT DEFAULT 'free',
+            subscription_status TEXT DEFAULT 'active',
+            billing_period TEXT DEFAULT 'monthly',
+            renewal_date TEXT DEFAULT '',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
     if pg:
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS plan TEXT DEFAULT 'free'")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_status TEXT DEFAULT 'active'")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS billing_period TEXT DEFAULT 'monthly'")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS renewal_date TEXT DEFAULT ''")
     else:
         u_cols = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "plan" not in u_cols:
             conn.execute("ALTER TABLE users ADD COLUMN plan TEXT DEFAULT 'free'")
+        if "subscription_status" not in u_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN subscription_status TEXT DEFAULT 'active'")
+        if "billing_period" not in u_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN billing_period TEXT DEFAULT 'monthly'")
+        if "renewal_date" not in u_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN renewal_date TEXT DEFAULT ''")
     conn.execute("""
         CREATE TABLE IF NOT EXISTS app_meta (
             key TEXT PRIMARY KEY,
@@ -110,9 +125,16 @@ def init_db():
             user_id INTEGER NOT NULL,
             name TEXT NOT NULL,
             description TEXT DEFAULT '',
+            is_archived INTEGER DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    if pg:
+        conn.execute("ALTER TABLE review_groups ADD COLUMN IF NOT EXISTS is_archived INTEGER DEFAULT 0")
+    else:
+        rg_cols = {row["name"] for row in conn.execute("PRAGMA table_info(review_groups)").fetchall()}
+        if "is_archived" not in rg_cols:
+            conn.execute("ALTER TABLE review_groups ADD COLUMN is_archived INTEGER DEFAULT 0")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_review_groups_user_id ON review_groups(user_id)")
     conn.execute(f"""
         CREATE TABLE IF NOT EXISTS papers (
@@ -124,6 +146,9 @@ def init_db():
             journal TEXT NOT NULL,
             year TEXT NOT NULL,
             doi TEXT,
+            canonical_paper_key TEXT DEFAULT '',
+            tags TEXT DEFAULT '',
+            notes TEXT DEFAULT '',
             methodology TEXT,
             result TEXT,
             limitations TEXT,
@@ -142,18 +167,133 @@ def init_db():
     if pg:
         conn.execute("ALTER TABLE papers ADD COLUMN IF NOT EXISTS user_id INTEGER")
         conn.execute("ALTER TABLE papers ADD COLUMN IF NOT EXISTS group_id INTEGER")
+        conn.execute("ALTER TABLE papers ADD COLUMN IF NOT EXISTS canonical_paper_key TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE papers ADD COLUMN IF NOT EXISTS tags TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE papers ADD COLUMN IF NOT EXISTS notes TEXT DEFAULT ''")
     else:
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(papers)").fetchall()}
         if "user_id" not in cols:
             conn.execute("ALTER TABLE papers ADD COLUMN user_id INTEGER")
         if "group_id" not in cols:
             conn.execute("ALTER TABLE papers ADD COLUMN group_id INTEGER")
+        if "canonical_paper_key" not in cols:
+            conn.execute("ALTER TABLE papers ADD COLUMN canonical_paper_key TEXT DEFAULT ''")
+        if "tags" not in cols:
+            conn.execute("ALTER TABLE papers ADD COLUMN tags TEXT DEFAULT ''")
+        if "notes" not in cols:
+            conn.execute("ALTER TABLE papers ADD COLUMN notes TEXT DEFAULT ''")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_papers_user_id ON papers(user_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_papers_group_id ON papers(group_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_papers_user_group_id ON papers(user_id, group_id, id DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_papers_user_canonical ON papers(user_id, canonical_paper_key)")
+
+    # Configurable subscription plans, subscriptions, usage & payment idempotency
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS subscription_plans (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            price_inr INTEGER NOT NULL,
+            currency TEXT DEFAULT 'INR',
+            billing_interval TEXT DEFAULT 'monthly',
+            limits_json TEXT NOT NULL,
+            features_json TEXT NOT NULL,
+            is_active INTEGER DEFAULT 1,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS subscriptions (
+            id {id_col},
+            user_id INTEGER NOT NULL UNIQUE,
+            plan_id TEXT NOT NULL DEFAULT 'free',
+            status TEXT NOT NULL DEFAULT 'active',
+            billing_period TEXT NOT NULL DEFAULT 'monthly',
+            provider TEXT NOT NULL DEFAULT 'mock',
+            provider_subscription_id TEXT DEFAULT '',
+            current_period_start TEXT NOT NULL,
+            current_period_end TEXT NOT NULL,
+            cancel_at_period_end INTEGER DEFAULT 0,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id)")
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS usage_records (
+            id {id_col},
+            user_id INTEGER NOT NULL,
+            period_key TEXT NOT NULL,
+            extractions_used INTEGER DEFAULT 0,
+            analyses_used INTEGER DEFAULT 0,
+            comparisons_used INTEGER DEFAULT 0,
+            ai_tokens_used INTEGER DEFAULT 0,
+            estimated_cost_usd DOUBLE PRECISION DEFAULT 0.0,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_id, period_key)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_usage_records_user_period ON usage_records(user_id, period_key)")
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS usage_events (
+            id {id_col},
+            user_id INTEGER NOT NULL,
+            action TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            period_key TEXT NOT NULL,
+            delta INTEGER DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_id, action, idempotency_key)
+        )
+    """)
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS payment_events (
+            id {id_col},
+            event_id TEXT NOT NULL UNIQUE,
+            user_id INTEGER,
+            provider TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'processed',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    # Global deduplicated public metadata cache, extraction cache, and rate limiting
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS public_papers_cache (
+            canonical_key TEXT PRIMARY KEY,
+            slug TEXT,
+            doi TEXT,
+            title TEXT NOT NULL,
+            topic_slug TEXT DEFAULT '',
+            collection_slug TEXT DEFAULT '',
+            metadata_json TEXT NOT NULL,
+            cached_at DOUBLE PRECISION NOT NULL,
+            ttl_seconds INTEGER DEFAULT 86400
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_public_papers_doi ON public_papers_cache(doi)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_public_papers_slug ON public_papers_cache(slug)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS extraction_cache (
+            content_hash TEXT PRIMARY KEY,
+            extractor_mode TEXT NOT NULL,
+            result_json TEXT NOT NULL,
+            created_at DOUBLE PRECISION NOT NULL
+        )
+    """)
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS rate_limit_events (
+            id {id_col},
+            rate_key TEXT NOT NULL,
+            created_at DOUBLE PRECISION NOT NULL
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_rate_limit_key_time ON rate_limit_events(rate_key, created_at)")
+
     conn.commit()
     conn.close()
     _INITIALIZED_TARGET = _current_db_target()
+    seed_default_plans_if_missing()
 
 
 def get_meta_value(key: str) -> Optional[str]:
@@ -202,7 +342,15 @@ def get_user_by_email(email: str) -> Optional[dict]:
     conn = get_db_connection()
     row = _fetchone(
         conn,
-        "SELECT id, email, name, password_hash, COALESCE(plan, 'free') AS plan, created_at FROM users WHERE email = ?",
+        """
+        SELECT id, email, name, password_hash,
+               COALESCE(plan, 'free') AS plan,
+               COALESCE(subscription_status, 'active') AS subscription_status,
+               COALESCE(billing_period, 'monthly') AS billing_period,
+               COALESCE(renewal_date, '') AS renewal_date,
+               created_at
+        FROM users WHERE email = ?
+        """,
         (email.strip().lower(),),
     )
     conn.close()
@@ -213,25 +361,72 @@ def get_user_by_id(user_id: int) -> Optional[dict]:
     conn = get_db_connection()
     row = _fetchone(
         conn,
-        "SELECT id, email, name, COALESCE(plan, 'free') AS plan, created_at FROM users WHERE id = ?",
+        """
+        SELECT id, email, name,
+               COALESCE(plan, 'free') AS plan,
+               COALESCE(subscription_status, 'active') AS subscription_status,
+               COALESCE(billing_period, 'monthly') AS billing_period,
+               COALESCE(renewal_date, '') AS renewal_date,
+               created_at
+        FROM users WHERE id = ?
+        """,
         (user_id,),
     )
     conn.close()
     return row
 
 
-def update_user_plan(user_id: int, plan: str) -> Optional[dict]:
-    clean_plan = "pro" if str(plan).strip().lower() == "pro" else "free"
+def update_user_plan(
+    user_id: int,
+    plan: str,
+    status: str = "active",
+    billing_period: str = "monthly",
+    renewal_date: str = "",
+) -> Optional[dict]:
+    clean_plan = str(plan or "free").strip().lower()
+    if clean_plan == "pro":
+        clean_plan = "researcher"
+    if clean_plan not in ("free", "student", "researcher"):
+        clean_plan = "free"
     conn = get_db_connection()
-    conn.execute(_sql("UPDATE users SET plan = ? WHERE id = ?"), (clean_plan, user_id))
+    conn.execute(
+        _sql(
+            "UPDATE users SET plan = ?, subscription_status = ?, billing_period = ?, renewal_date = ? WHERE id = ?"
+        ),
+        (clean_plan, status, billing_period, renewal_date, user_id),
+    )
     conn.commit()
     conn.close()
     return get_user_by_id(user_id)
 
 
+def delete_user_account(user_id: int) -> bool:
+    conn = get_db_connection()
+    conn.execute(_sql("DELETE FROM papers WHERE user_id = ?"), (user_id,))
+    conn.execute(_sql("DELETE FROM review_groups WHERE user_id = ?"), (user_id,))
+    conn.execute(_sql("DELETE FROM subscriptions WHERE user_id = ?"), (user_id,))
+    conn.execute(_sql("DELETE FROM usage_records WHERE user_id = ?"), (user_id,))
+    conn.execute(_sql("DELETE FROM usage_events WHERE user_id = ?"), (user_id,))
+    cur = conn.execute(_sql("DELETE FROM users WHERE id = ?"), (user_id,))
+    deleted = cur.rowcount > 0
+    conn.commit()
+    conn.close()
+    if deleted and EXPORTS_DIR.exists():
+        for path in EXPORTS_DIR.glob(f"user_{user_id}_*"):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    return deleted
+
+
 def get_user_workspace_usage(user_id: int) -> dict:
     conn = get_db_connection()
-    g_row = _fetchone(conn, "SELECT COUNT(*) AS c FROM review_groups WHERE user_id = ?", (user_id,))
+    g_row = _fetchone(
+        conn,
+        "SELECT COUNT(*) AS c FROM review_groups WHERE user_id = ? AND COALESCE(is_archived, 0) = 0",
+        (user_id,),
+    )
     p_row = _fetchone(conn, "SELECT COUNT(*) AS c FROM papers WHERE user_id = ?", (user_id,))
     conn.close()
     return {
@@ -296,12 +491,12 @@ def get_group(group_id: int, user_id: Optional[int] = None) -> Optional[dict]:
         row = _fetchone(
             conn,
             """
-            SELECT g.id, g.user_id, g.name, g.description, g.created_at,
-                   COUNT(p.id) AS paper_count
+            SELECT g.id, g.user_id, g.name, g.description, COALESCE(g.is_archived, 0) AS is_archived,
+                   g.created_at, COUNT(p.id) AS paper_count
             FROM review_groups g
             LEFT JOIN papers p ON p.group_id = g.id AND p.user_id = g.user_id
             WHERE g.id = ? AND g.user_id = ?
-            GROUP BY g.id, g.user_id, g.name, g.description, g.created_at
+            GROUP BY g.id, g.user_id, g.name, g.description, g.is_archived, g.created_at
             """,
             (group_id, user_id),
         )
@@ -309,36 +504,53 @@ def get_group(group_id: int, user_id: Optional[int] = None) -> Optional[dict]:
         row = _fetchone(
             conn,
             """
-            SELECT g.id, g.user_id, g.name, g.description, g.created_at,
-                   COUNT(p.id) AS paper_count
+            SELECT g.id, g.user_id, g.name, g.description, COALESCE(g.is_archived, 0) AS is_archived,
+                   g.created_at, COUNT(p.id) AS paper_count
             FROM review_groups g
             LEFT JOIN papers p ON p.group_id = g.id
             WHERE g.id = ?
-            GROUP BY g.id, g.user_id, g.name, g.description, g.created_at
+            GROUP BY g.id, g.user_id, g.name, g.description, g.is_archived, g.created_at
             """,
             (group_id,),
         )
     conn.close()
+    if row:
+        row["is_archived"] = bool(row.get("is_archived"))
     return row
 
 
-def get_groups(user_id: int) -> list[dict]:
+def get_groups(user_id: int, include_archived: bool = False) -> list[dict]:
     conn = get_db_connection()
+    arch_clause = "" if include_archived else "AND COALESCE(g.is_archived, 0) = 0"
     rows = _fetchall(
         conn,
-        """
-        SELECT g.id, g.user_id, g.name, g.description, g.created_at,
-               COUNT(p.id) AS paper_count
+        f"""
+        SELECT g.id, g.user_id, g.name, g.description, COALESCE(g.is_archived, 0) AS is_archived,
+               g.created_at, COUNT(p.id) AS paper_count
         FROM review_groups g
         LEFT JOIN papers p ON p.group_id = g.id AND p.user_id = g.user_id
-        WHERE g.user_id = ?
-        GROUP BY g.id, g.user_id, g.name, g.description, g.created_at
-        ORDER BY LOWER(g.name) ASC, g.id ASC
+        WHERE g.user_id = ? {arch_clause}
+        GROUP BY g.id, g.user_id, g.name, g.description, g.is_archived, g.created_at
+        ORDER BY COALESCE(g.is_archived, 0) ASC, LOWER(g.name) ASC, g.id ASC
         """,
         (user_id,),
     )
     conn.close()
+    for r in rows:
+        r["is_archived"] = bool(r.get("is_archived"))
     return rows
+
+
+def archive_group(group_id: int, user_id: int, archived: bool = True) -> Optional[dict]:
+    conn = get_db_connection()
+    cur = conn.execute(
+        _sql("UPDATE review_groups SET is_archived = ? WHERE id = ? AND user_id = ?"),
+        (1 if archived else 0, group_id, user_id),
+    )
+    conn.commit()
+    changed = cur.rowcount > 0
+    conn.close()
+    return get_group(group_id, user_id=user_id) if changed else None
 
 
 def get_group_counts(user_id: int) -> dict:
@@ -441,6 +653,66 @@ def delete_group(group_id: int, user_id: int) -> bool:
     return deleted
 
 
+def compute_canonical_paper_key(doi: str = "", title: str = "", year: str = "") -> str:
+    clean_doi = (doi or "").strip().lower()
+    doi_m = re.search(r"10\.\d{4,9}/[-._;()/:a-z0-9]+", clean_doi)
+    if doi_m:
+        return f"doi:{doi_m.group(0).rstrip('.,;')}"
+    norm_title = re.sub(r"[^a-z0-9]+", " ", (title or "").lower()).strip()
+    if not norm_title:
+        return ""
+    norm_year = re.sub(r"[^0-9]", "", str(year or ""))[:4]
+    digest = hashlib.sha1(f"{norm_title}|{norm_year}".encode("utf-8")).hexdigest()[:20]
+    return f"title:{digest}"
+
+
+def find_duplicate_papers(
+    user_id: int,
+    doi: str = "",
+    title: str = "",
+    year: str = "",
+    exclude_paper_id: Optional[int] = None,
+) -> list[dict]:
+    key = compute_canonical_paper_key(doi=doi, title=title, year=year)
+    if not key:
+        return []
+    conn = get_db_connection()
+    params = [user_id, key]
+    exclude_clause = ""
+    if exclude_paper_id is not None:
+        exclude_clause = "AND p.id != ?"
+        params.append(exclude_paper_id)
+    rows = _fetchall(
+        conn,
+        f"""
+        SELECT p.id, p.title, p.author, p.journal, p.year, p.doi, p.group_id, g.name AS group_name
+        FROM papers p
+        LEFT JOIN review_groups g ON p.group_id = g.id AND g.user_id = p.user_id
+        WHERE p.user_id = ? AND p.canonical_paper_key = ? {exclude_clause}
+        ORDER BY p.id DESC
+        """,
+        tuple(params),
+    )
+    if not rows and key.startswith("doi:"):
+        doi_val = key[4:]
+        params2 = [user_id, doi_val]
+        if exclude_paper_id is not None:
+            params2.append(exclude_paper_id)
+        rows = _fetchall(
+            conn,
+            f"""
+            SELECT p.id, p.title, p.author, p.journal, p.year, p.doi, p.group_id, g.name AS group_name
+            FROM papers p
+            LEFT JOIN review_groups g ON p.group_id = g.id AND g.user_id = p.user_id
+            WHERE p.user_id = ? AND LOWER(COALESCE(p.doi, '')) = ? {exclude_clause}
+            ORDER BY p.id DESC
+            """,
+            tuple(params2),
+        )
+    conn.close()
+    return rows
+
+
 def add_paper(paper: dict, user_id: Optional[int] = None) -> int:
     conn = get_db_connection()
     try:
@@ -449,14 +721,22 @@ def add_paper(paper: dict, user_id: Optional[int] = None) -> int:
         conn.close()
         raise
 
+    title_val = paper.get("title", "").strip()
+    year_val = str(paper.get("year", "")).strip()
+    doi_val = paper.get("doi", "").strip()
+    canon_key = compute_canonical_paper_key(doi=doi_val, title=title_val, year=year_val)
+
     params = (
         user_id,
         validated_group_id,
-        paper.get("title", "").strip(),
+        title_val,
         paper.get("author", "").strip(),
         paper.get("journal", "").strip(),
-        str(paper.get("year", "")).strip(),
-        paper.get("doi", "").strip(),
+        year_val,
+        doi_val,
+        canon_key,
+        (paper.get("tags") or "").strip(),
+        (paper.get("notes") or "").strip(),
         paper.get("methodology", "").strip(),
         paper.get("result", "").strip(),
         paper.get("limitations", "").strip(),
@@ -474,10 +754,11 @@ def add_paper(paper: dict, user_id: Optional[int] = None) -> int:
     )
     insert_sql = """
         INSERT INTO papers (
-            user_id, group_id, title, author, journal, year, doi, methodology, result, limitations, relevance,
+            user_id, group_id, title, author, journal, year, doi, canonical_paper_key, tags, notes,
+            methodology, result, limitations, relevance,
             scopus_status, scopus_citescore, wos_status, wos_impact_factor,
             scimago_quartile, scimago_h_index, credibility_score, evaluation_report
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """
     if is_postgres():
         row = _fetchone(conn, insert_sql + " RETURNING id", params)
@@ -496,10 +777,16 @@ def get_papers(
     user_id: Optional[int] = None,
     group_id: Optional[int] = None,
     ungrouped: bool = False,
+    tag: Optional[str] = None,
+    quartile: Optional[str] = None,
+    year_from: Optional[int] = None,
+    year_to: Optional[int] = None,
+    sort_by: str = "newest",
 ) -> list:
     conn = get_db_connection()
     clauses = []
     params = []
+    like_op = "ILIKE" if is_postgres() else "LIKE"
     if user_id is not None:
         clauses.append("p.user_id = ?")
         params.append(user_id)
@@ -508,16 +795,29 @@ def get_papers(
     elif group_id is not None:
         clauses.append("p.group_id = ?")
         params.append(group_id)
+    if tag:
+        clauses.append(f"COALESCE(p.tags, '') {like_op} ?")
+        params.append(f"%{tag.strip()}%")
+    if quartile and quartile != "all":
+        clauses.append("p.scimago_quartile = ?")
+        params.append(quartile)
     if search:
         query = f"%{search}%"
-        like_op = "ILIKE" if is_postgres() else "LIKE"
         clauses.append(
             f"(p.title {like_op} ? OR p.author {like_op} ? OR p.journal {like_op} ? "
             f"OR p.methodology {like_op} ? OR p.result {like_op} ? OR p.relevance {like_op} ? "
+            f"OR COALESCE(p.tags, '') {like_op} ? OR COALESCE(p.notes, '') {like_op} ? "
             f"OR COALESCE(g.name, '') {like_op} ?)"
         )
-        params.extend([query] * 7)
+        params.extend([query] * 9)
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    order_map = {
+        "newest": "p.id DESC",
+        "oldest": "p.id ASC",
+        "year_desc": "p.year DESC, p.id DESC",
+        "title": "LOWER(p.title) ASC, p.id DESC",
+    }
+    order_sql = order_map.get(sort_by, "p.id DESC")
     rows = _fetchall(
         conn,
         f"""
@@ -525,19 +825,30 @@ def get_papers(
         FROM papers p
         LEFT JOIN review_groups g ON p.group_id = g.id AND g.user_id = p.user_id
         {where_sql}
-        ORDER BY p.id DESC
+        ORDER BY {order_sql}
         """,
         tuple(params),
     )
     conn.close()
 
+    filtered = []
     for item in rows:
+        if year_from or year_to:
+            try:
+                yr_int = int(re.sub(r"[^0-9]", "", str(item.get("year") or ""))[:4] or 0)
+            except (TypeError, ValueError):
+                yr_int = 0
+            if year_from and yr_int < year_from:
+                continue
+            if year_to and yr_int > year_to:
+                continue
         if item.get("evaluation_report"):
             try:
                 item["evaluation_report"] = json.loads(item["evaluation_report"])
             except Exception:
                 pass
-    return rows
+        filtered.append(item)
+    return filtered
 
 
 def get_paper(paper_id: int, user_id: Optional[int] = None):
@@ -565,7 +876,7 @@ def get_paper(paper_id: int, user_id: Optional[int] = None):
 def update_paper(paper_id: int, updates: dict, user_id: Optional[int] = None) -> bool:
     allowed_fields = [
         "group_id", "title", "author", "journal", "year", "doi",
-        "methodology", "result", "limitations", "relevance",
+        "tags", "notes", "methodology", "result", "limitations", "relevance",
         "scopus_status", "scopus_citescore", "wos_status", "wos_impact_factor",
         "scimago_quartile", "scimago_h_index", "credibility_score", "evaluation_report",
     ]
@@ -576,6 +887,19 @@ def update_paper(paper_id: int, updates: dict, user_id: Optional[int] = None) ->
         except Exception:
             conn.close()
             raise
+    if any(k in updates for k in ("doi", "title", "year")):
+        existing = _fetchone(
+            conn,
+            "SELECT doi, title, year FROM papers WHERE id = ?" + (" AND user_id = ?" if user_id is not None else ""),
+            (paper_id, user_id) if user_id is not None else (paper_id,),
+        )
+        if existing:
+            updates["canonical_paper_key"] = compute_canonical_paper_key(
+                doi=updates.get("doi", existing.get("doi") or ""),
+                title=updates.get("title", existing.get("title") or ""),
+                year=updates.get("year", existing.get("year") or ""),
+            )
+            allowed_fields.append("canonical_paper_key")
 
     set_clauses = []
     values = []
@@ -838,3 +1162,241 @@ def sync_exports(user_id: Optional[int] = None):
         export_to_csv(user_id=user_id, papers=papers, cfg=cfg)
     if need_xlsx:
         export_to_excel(user_id=user_id, papers=papers, cfg=cfg)
+
+
+DEFAULT_PLAN_CATALOG = {
+    "free": {
+        "id": "free",
+        "name": "Free",
+        "price_inr": 0,
+        "currency": "INR",
+        "billing_interval": "monthly",
+        "limits": {
+            "max_projects": 3,
+            "max_papers": 25,
+            "max_extractions_per_month": 10,
+            "max_analyses_per_month": 0,
+            "allow_comparison": False,
+            "allow_gap_identification": False,
+            "allow_advanced_filters": False,
+            "allow_exports": True,
+            "priority_processing": False,
+        },
+        "features": [
+            "Public research directory access",
+            "Standard paper discovery & venue credibility check",
+            "Up to 3 personal research projects",
+            "Up to 25 saved papers in your literature matrix",
+            "10 automated extractions / month",
+        ],
+    },
+    "student": {
+        "id": "student",
+        "name": "Student",
+        "price_inr": 199,
+        "currency": "INR",
+        "billing_interval": "monthly",
+        "limits": {
+            "max_projects": 15,
+            "max_papers": 200,
+            "max_extractions_per_month": 75,
+            "max_analyses_per_month": 25,
+            "allow_comparison": True,
+            "allow_gap_identification": False,
+            "allow_advanced_filters": True,
+            "allow_exports": True,
+            "priority_processing": False,
+        },
+        "features": [
+            "Everything in Free",
+            "Up to 15 personal research projects & 200 saved papers",
+            "75 automated methodology & results extractions / month",
+            "Side-by-side research paper comparison",
+            "CSV, Excel & Markdown matrix exports",
+            "Advanced filtering & tags within projects",
+        ],
+    },
+    "researcher": {
+        "id": "researcher",
+        "name": "Researcher",
+        "price_inr": 499,
+        "currency": "INR",
+        "billing_interval": "monthly",
+        "limits": {
+            "max_projects": None,
+            "max_papers": None,
+            "max_extractions_per_month": 400,
+            "max_analyses_per_month": 150,
+            "allow_comparison": True,
+            "allow_gap_identification": True,
+            "allow_advanced_filters": True,
+            "allow_exports": True,
+            "priority_processing": True,
+        },
+        "features": [
+            "Everything in Student",
+            "Unlimited research projects & paper storage",
+            "400 automated extractions & 150 deep analyses / month",
+            "Advanced multi-paper comparison",
+            "Evidence-supported research gap identification",
+            "Dataset & sample-size synthesis + priority processing",
+        ],
+    },
+}
+
+
+def seed_default_plans_if_missing():
+    conn = _raw_db_connection()
+    try:
+        for plan_id, spec in DEFAULT_PLAN_CATALOG.items():
+            existing = _fetchone(conn, "SELECT id FROM subscription_plans WHERE id = ?", (plan_id,))
+            if not existing:
+                conn.execute(
+                    _sql("""
+                        INSERT INTO subscription_plans
+                        (id, name, price_inr, currency, billing_interval, limits_json, features_json, is_active)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+                    """),
+                    (
+                        spec["id"],
+                        spec["name"],
+                        spec["price_inr"],
+                        spec["currency"],
+                        spec["billing_interval"],
+                        json.dumps(spec["limits"]),
+                        json.dumps(spec["features"]),
+                    ),
+                )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_cached_public_paper(doi: str = "", slug: str = "") -> Optional[dict]:
+    now = time.time()
+    conn = get_db_connection()
+    row = None
+    if doi:
+        row = _fetchone(
+            conn,
+            "SELECT * FROM public_papers_cache WHERE LOWER(doi) = LOWER(?)",
+            (doi.strip(),),
+        )
+    elif slug:
+        row = _fetchone(
+            conn,
+            "SELECT * FROM public_papers_cache WHERE slug = ?",
+            (slug.strip(),),
+        )
+    conn.close()
+    if not row:
+        return None
+    if now - float(row.get("cached_at") or 0) > float(row.get("ttl_seconds") or 86400):
+        return None
+    try:
+        return json.loads(row["metadata_json"])
+    except Exception:
+        return None
+
+
+def set_cached_public_paper(paper: dict, ttl_seconds: int = 86400):
+    doi = (paper.get("doi") or "").strip()
+    slug = (paper.get("slug") or "").strip()
+    title = (paper.get("title") or "").strip()
+    if not title:
+        return
+    canon_key = compute_canonical_paper_key(doi=doi, title=title, year=str(paper.get("year") or ""))
+    if not canon_key:
+        return
+    conn = get_db_connection()
+    conn.execute(
+        _sql("""
+            INSERT INTO public_papers_cache
+            (canonical_key, slug, doi, title, topic_slug, collection_slug, metadata_json, cached_at, ttl_seconds)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (canonical_key) DO UPDATE SET
+                slug = excluded.slug,
+                doi = excluded.doi,
+                title = excluded.title,
+                topic_slug = excluded.topic_slug,
+                collection_slug = excluded.collection_slug,
+                metadata_json = excluded.metadata_json,
+                cached_at = excluded.cached_at,
+                ttl_seconds = excluded.ttl_seconds
+        """),
+        (
+            canon_key,
+            slug,
+            doi,
+            title,
+            (paper.get("topic_slug") or paper.get("category_slug") or "").strip(),
+            (paper.get("collection_slug") or "").strip(),
+            json.dumps(paper),
+            time.time(),
+            ttl_seconds,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_cached_extraction(content_hash: str) -> Optional[dict]:
+    if not content_hash:
+        return None
+    conn = get_db_connection()
+    row = _fetchone(
+        conn,
+        "SELECT result_json FROM extraction_cache WHERE content_hash = ?",
+        (content_hash,),
+    )
+    conn.close()
+    if not row:
+        return None
+    try:
+        return json.loads(row["result_json"])
+    except Exception:
+        return None
+
+
+def set_cached_extraction(content_hash: str, extractor_mode: str, result: dict):
+    if not content_hash or not isinstance(result, dict):
+        return
+    conn = get_db_connection()
+    conn.execute(
+        _sql("""
+            INSERT INTO extraction_cache (content_hash, extractor_mode, result_json, created_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (content_hash) DO UPDATE SET
+                extractor_mode = excluded.extractor_mode,
+                result_json = excluded.result_json,
+                created_at = excluded.created_at
+        """),
+        (content_hash, extractor_mode, json.dumps(result), time.time()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def check_sliding_window_rate_limit(rate_key: str, max_requests: int, window_seconds: int = 60) -> tuple[bool, int]:
+    """Records an attempt and returns (allowed, remaining) under a DB-backed sliding window."""
+    now = time.time()
+    cutoff = now - float(window_seconds)
+    conn = get_db_connection()
+    conn.execute(_sql("DELETE FROM rate_limit_events WHERE created_at < ?"), (cutoff,))
+    row = _fetchone(
+        conn,
+        "SELECT COUNT(*) AS c FROM rate_limit_events WHERE rate_key = ? AND created_at >= ?",
+        (rate_key, cutoff),
+    )
+    current = int(row["c"]) if row else 0
+    if current >= max_requests:
+        conn.commit()
+        conn.close()
+        return False, 0
+    conn.execute(
+        _sql("INSERT INTO rate_limit_events (rate_key, created_at) VALUES (?, ?)"),
+        (rate_key, now),
+    )
+    conn.commit()
+    conn.close()
+    return True, max(0, max_requests - current - 1)

@@ -181,6 +181,17 @@ def get_current_user(
     return _resolve_user_from_token(credentials.credentials, expected_type="access")
 
 
+def get_optional_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(_bearer_scheme),
+) -> Optional[dict]:
+    if not credentials or credentials.scheme.lower() != "bearer" or not credentials.credentials:
+        return None
+    try:
+        return _resolve_user_from_token(credentials.credentials, expected_type="access")
+    except HTTPException:
+        return None
+
+
 def get_export_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Security(_bearer_scheme),
     dt: Optional[str] = Query(None),

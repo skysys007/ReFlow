@@ -2,9 +2,9 @@ from contextlib import asynccontextmanager
 import re
 from typing import Any, Dict, Optional
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -14,6 +14,7 @@ from .auth import (
     create_download_token,
     get_current_user,
     get_export_user,
+    get_optional_user,
     hash_password,
     seed_owner_account,
     verify_password,
@@ -21,13 +22,17 @@ from .auth import (
 from .config import BASE_DIR, load_config, save_config
 from .database import (
     add_paper,
+    archive_group,
+    check_sliding_window_rate_limit,
     create_group,
     create_user,
     delete_group,
     delete_paper,
+    delete_user_account,
     export_to_csv,
     export_to_excel,
     export_to_markdown,
+    find_duplicate_papers,
     get_group,
     get_group_counts,
     get_groups,
@@ -38,20 +43,48 @@ from .database import (
     init_db,
     update_group,
     update_paper,
-    update_user_plan,
 )
 from .directory import (
+    get_conferences_directory,
     get_directory_catalog,
+    get_journal_profile_by_slug,
+    get_journals_directory,
     render_category_page_html,
     render_collection_page_html,
+    render_collections_index_html,
+    render_conferences_directory_html,
     render_directory_home_html,
+    render_journal_profile_html,
+    render_journals_directory_html,
     render_paper_detail_html,
+    render_papers_directory_html,
     render_sitemap_xml,
+    render_topics_index_html,
     search_public_directory,
+    search_public_papers,
 )
 from .evaluator import evaluate_journal, evaluate_paper_quality
 from .extractor import extract_paper_info, extract_sections_from_abstract
+from .plans import (
+    EntitlementError,
+    apply_subscription_change,
+    cancel_user_subscription,
+    check_and_consume_usage,
+    check_feature_entitlement,
+    get_plan_config,
+    get_subscription_snapshot,
+    list_plans,
+    normalize_plan_id,
+    process_billing_webhook,
+    start_test_checkout,
+)
 from .rankings import get_rankings_overview, lookup_sjr_venue, search_venues
+from .research_tools import (
+    format_citations,
+    identify_research_gaps,
+    save_public_extraction_cache,
+    try_get_cached_public_extraction,
+)
 
 
 @asynccontextmanager
@@ -62,9 +95,22 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="ReFlow - Research Paper Discovery, Quality Rankings & Literature Review",
+    title="ReFlow — Research Paper Directory & Complete Literature Workflow SaaS",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(EntitlementError)
+async def entitlement_error_handler(_request: Request, exc: EntitlementError):
+    return JSONResponse(
+        status_code=402,
+        content={
+            "detail": exc.message,
+            "code": exc.code,
+            "current_plan": exc.current_plan,
+            "required_feature": exc.required_feature,
+        },
+    )
 
 
 @app.get("/api/health")
@@ -101,6 +147,8 @@ class PaperCreateRequest(BaseModel):
     year: str
     doi: Optional[str] = ""
     group_id: Optional[int] = None
+    tags: Optional[str] = ""
+    notes: Optional[str] = ""
     methodology: Optional[str] = ""
     result: Optional[str] = ""
     limitations: Optional[str] = ""
@@ -122,6 +170,8 @@ class PaperUpdateRequest(BaseModel):
     journal: Optional[str] = None
     year: Optional[str] = None
     doi: Optional[str] = None
+    tags: Optional[str] = None
+    notes: Optional[str] = None
     methodology: Optional[str] = None
     result: Optional[str] = None
     limitations: Optional[str] = None
@@ -136,6 +186,48 @@ class GroupCreateRequest(BaseModel):
 class GroupUpdateRequest(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
+    is_archived: Optional[bool] = None
+
+
+class ArchiveGroupRequest(BaseModel):
+    archived: bool = True
+
+
+class DuplicateCheckRequest(BaseModel):
+    doi: Optional[str] = ""
+    title: Optional[str] = ""
+    year: Optional[str] = ""
+
+
+class GapAnalysisRequest(BaseModel):
+    group_id: Optional[int] = None
+    paper_ids: Optional[list[int]] = None
+    idempotency_key: Optional[str] = None
+
+
+class CitationsRequest(BaseModel):
+    paper_ids: Optional[list[int]] = None
+    group_id: Optional[int] = None
+    style: str = "bibtex"
+
+
+class CheckoutRequest(BaseModel):
+    plan: str
+    idempotency_key: Optional[str] = None
+    auto_confirm: bool = True
+
+
+class CancelSubscriptionRequest(BaseModel):
+    immediate: bool = False
+
+
+class PlanUpdateRequest(BaseModel):
+    plan: str
+
+
+class ComparePapersRequest(BaseModel):
+    paper_ids: list[int]
+    idempotency_key: Optional[str] = None
 
 
 class ExtractFromSearchRequest(BaseModel):
@@ -143,6 +235,7 @@ class ExtractFromSearchRequest(BaseModel):
     abstract: Optional[str] = ""
     topic: Optional[str] = ""
     field: Optional[str] = ""
+    idempotency_key: Optional[str] = None
 
 
 class SettingsRequest(BaseModel):
@@ -160,44 +253,6 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str
-
-
-class PlanUpdateRequest(BaseModel):
-    plan: str
-
-
-class ComparePapersRequest(BaseModel):
-    paper_ids: list[int]
-
-
-WORKSPACE_PLANS = {
-    "free": {
-        "id": "free",
-        "name": "Free Workspace",
-        "max_projects": 5,
-        "max_papers": 50,
-        "features": [
-            "Unlimited public directory & search",
-            "Up to 5 personal research projects",
-            "Up to 50 literature review matrix papers",
-            "Structured extraction & CSV/Excel/Markdown export",
-            "Side-by-side paper comparison",
-        ],
-    },
-    "pro": {
-        "id": "pro",
-        "name": "Pro Research Workspace",
-        "max_projects": None,
-        "max_papers": None,
-        "features": [
-            "Everything in Free Workspace",
-            "Unlimited personal research projects",
-            "Unlimited literature review matrix papers",
-            "Priority AI extraction & full-text provenance",
-            "Full side-by-side paper comparison & collection sync",
-        ],
-    },
-}
 
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -241,7 +296,16 @@ def login_user(req: LoginRequest):
 
 @app.get("/api/auth/me")
 def get_auth_me(user: dict = Depends(get_current_user)):
-    return {"success": True, "user": user}
+    snap = get_subscription_snapshot(user["id"])
+    return {"success": True, "user": user, "subscription": snap["subscription"], "plan": snap["plan"], "usage": snap["usage"]}
+
+
+@app.delete("/api/auth/account")
+def delete_my_account(user: dict = Depends(get_current_user)):
+    deleted = delete_user_account(user["id"])
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    return {"success": True, "message": "Account and personal research data deleted."}
 
 
 @app.post("/api/auth/download-token")
@@ -564,35 +628,92 @@ def rankings_overview():
 
 
 @app.post("/api/papers/extract-from-search")
-def extract_search_paper_sections(req: ExtractFromSearchRequest):
+def extract_search_paper_sections(
+    req: ExtractFromSearchRequest,
+    request: Request,
+    x_idempotency_key: Optional[str] = Header(None),
+    user: Optional[dict] = Depends(get_optional_user),
+):
+    rate_key = f"extract:user:{user['id']}" if user else f"extract:ip:{request.client.host if request.client else 'anon'}"
+    allowed, _ = check_sliding_window_rate_limit(rate_key, max_requests=40, window_seconds=60)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Extraction rate limit exceeded. Wait a moment and retry.")
+
+    idem = req.idempotency_key or x_idempotency_key
+    if user:
+        check_and_consume_usage(
+            user["id"],
+            "extraction",
+            amount=1,
+            idempotency_key=idem,
+            ai_tokens=450,
+            estimated_cost_usd=0.0005,
+        )
+
+    cache_id = f"{req.title.strip().lower()}|{(req.abstract or '').strip()}"
+    cached = try_get_cached_public_extraction("search_abstract", cache_id) if (req.abstract or "").strip() else None
+    if cached:
+        return {"success": True, "sections": cached, "cached": True}
+
     sections = extract_sections_from_abstract(
         title=req.title,
         abstract=req.abstract or "",
         topic=req.topic or "",
         field=req.field or "",
     )
+    if (req.abstract or "").strip():
+        save_public_extraction_cache("search_abstract", cache_id, sections)
     return {"success": True, "sections": sections}
+
+
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+ALLOWED_UPLOAD_EXTS = (".pdf", ".png", ".jpg", ".jpeg", ".webp")
 
 
 @app.post("/api/evaluate")
 async def evaluate_input(
+    request: Request,
     input_type: str = Form(...),
     text_content: Optional[str] = Form(None),
     doi: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),
+    x_idempotency_key: Optional[str] = Header(None),
+    user: Optional[dict] = Depends(get_optional_user),
 ):
+    if input_type not in ("image", "text", "doi", "pdf"):
+        raise HTTPException(status_code=400, detail="Unsupported input_type. Choose image, text, doi, or pdf.")
+
+    rate_key = f"eval:user:{user['id']}" if user else f"eval:ip:{request.client.host if request.client else 'anon'}"
+    allowed, _ = check_sliding_window_rate_limit(rate_key, max_requests=25, window_seconds=60)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Evaluation rate limit exceeded. Wait a moment and retry.")
+
     image_bytes = None
     pdf_bytes = None
     image_mime = "image/png"
 
     if file:
-        content = await file.read()
         filename = (file.filename or "").lower()
+        if not any(filename.endswith(ext) for ext in ALLOWED_UPLOAD_EXTS):
+            raise HTTPException(status_code=400, detail="Unsupported file type. Upload PDF, PNG, JPG, or WEBP.")
+        content = await file.read()
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Uploaded file exceeds 20 MB limit.")
         if filename.endswith(".pdf"):
             pdf_bytes = content
         else:
             image_bytes = content
             image_mime = file.content_type or "image/png"
+
+    if user:
+        check_and_consume_usage(
+            user["id"],
+            "extraction",
+            amount=1,
+            idempotency_key=x_idempotency_key,
+            ai_tokens=900 if (pdf_bytes or image_bytes) else 450,
+            estimated_cost_usd=0.0012 if (pdf_bytes or image_bytes) else 0.0005,
+        )
 
     extracted = extract_paper_info(
         text=text_content,
@@ -623,8 +744,8 @@ async def evaluate_input(
 
 
 @app.get("/api/groups")
-def list_groups(user: dict = Depends(get_current_user)):
-    groups = get_groups(user_id=user["id"])
+def list_groups(include_archived: bool = Query(False), user: dict = Depends(get_current_user)):
+    groups = get_groups(user_id=user["id"], include_archived=include_archived)
     counts = get_group_counts(user_id=user["id"])
     return {
         "success": True,
@@ -645,16 +766,19 @@ def create_review_group(data: GroupCreateRequest, user: dict = Depends(get_curre
     if len(desc) > 240:
         raise HTTPException(status_code=400, detail="Description must be 240 characters or fewer.")
 
-    plan_id = user.get("plan") or "free"
-    plan_cfg = WORKSPACE_PLANS.get(plan_id, WORKSPACE_PLANS["free"])
-    max_projects = plan_cfg.get("max_projects")
-    if max_projects is not None:
-        usage = get_user_workspace_usage(user["id"])
-        if usage["projects_used"] >= max_projects:
-            raise HTTPException(
-                status_code=402,
-                detail=f"Free workspace limit reached ({max_projects} personal research projects). Upgrade to Pro for unlimited projects.",
-            )
+    existing_groups = get_groups(user_id=user["id"], include_archived=True)
+    if any(g["name"].strip().lower() == name.lower() for g in existing_groups):
+        raise HTTPException(status_code=409, detail=f"A research group named '{name}' already exists.")
+
+    snap = get_subscription_snapshot(user["id"])
+    max_projects = snap["plan"]["limits"].get("max_projects")
+    if max_projects is not None and snap["usage"]["projects_used"] >= int(max_projects):
+        raise EntitlementError(
+            message=f"{snap['plan']['name']} plan limit reached ({max_projects} personal research projects). Upgrade to Student or Researcher for higher limits.",
+            code="project_limit_reached",
+            current_plan=snap["plan"]["id"],
+            required_feature="max_projects",
+        )
 
     try:
         group = create_group(user_id=user["id"], name=name, description=desc)
@@ -685,6 +809,16 @@ def edit_review_group(group_id: int, data: GroupUpdateRequest, user: dict = Depe
         raise HTTPException(status_code=409, detail=str(err))
     if not group:
         raise HTTPException(status_code=404, detail="Research group not found.")
+    if "is_archived" in raw and raw["is_archived"] is not None:
+        group = archive_group(group_id=group_id, user_id=user["id"], archived=bool(raw["is_archived"]))
+    return {"success": True, "group": group}
+
+
+@app.post("/api/groups/{group_id}/archive")
+def archive_review_group(group_id: int, req: ArchiveGroupRequest, user: dict = Depends(get_current_user)):
+    group = archive_group(group_id=group_id, user_id=user["id"], archived=req.archived)
+    if not group:
+        raise HTTPException(status_code=404, detail="Research project not found.")
     return {"success": True, "group": group}
 
 
@@ -701,40 +835,96 @@ def list_papers(
     search: Optional[str] = None,
     group_id: Optional[int] = Query(None),
     ungrouped: bool = Query(False),
+    tag: Optional[str] = Query(None),
+    quartile: Optional[str] = Query(None),
+    year_from: Optional[int] = Query(None),
+    year_to: Optional[int] = Query(None),
+    sort_by: str = Query("newest"),
     user: dict = Depends(get_current_user),
 ):
+    if any([tag, quartile and quartile != "all", year_from, year_to]):
+        check_feature_entitlement(
+            user,
+            "allow_advanced_filters",
+            "Advanced project filtering (quartile, tags, year range) requires Student (₹199/month) or Researcher (₹499/month).",
+        )
     return {
         "papers": get_papers(
             search=search,
             user_id=user["id"],
             group_id=group_id,
             ungrouped=ungrouped,
+            tag=tag,
+            quartile=quartile,
+            year_from=year_from,
+            year_to=year_to,
+            sort_by=sort_by,
         )
     }
 
 
+@app.post("/api/papers/check-duplicate")
+def check_duplicate_paper(req: DuplicateCheckRequest, user: dict = Depends(get_current_user)):
+    dupes = find_duplicate_papers(
+        user_id=user["id"],
+        doi=req.doi or "",
+        title=req.title or "",
+        year=req.year or "",
+    )
+    return {"success": True, "is_duplicate": len(dupes) > 0, "duplicates": dupes}
+
+
 @app.post("/api/papers")
-def create_paper(data: PaperCreateRequest, user: dict = Depends(get_current_user)):
-    plan_id = user.get("plan") or "free"
-    plan_cfg = WORKSPACE_PLANS.get(plan_id, WORKSPACE_PLANS["free"])
-    max_papers = plan_cfg.get("max_papers")
-    if max_papers is not None:
-        usage = get_user_workspace_usage(user["id"])
-        if usage["papers_used"] >= max_papers:
-            raise HTTPException(
-                status_code=402,
-                detail=f"Free workspace limit reached ({max_papers} saved papers). Upgrade to Pro for unlimited matrix papers.",
-            )
+def create_paper(
+    data: PaperCreateRequest,
+    allow_duplicate: bool = Query(True),
+    user: dict = Depends(get_current_user),
+):
+    snap = get_subscription_snapshot(user["id"])
+    max_papers = snap["plan"]["limits"].get("max_papers")
+    if max_papers is not None and snap["usage"]["papers_used"] >= int(max_papers):
+        raise EntitlementError(
+            message=f"{snap['plan']['name']} plan limit reached ({max_papers} saved papers). Upgrade to Student or Researcher for higher storage.",
+            code="paper_limit_reached",
+            current_plan=snap["plan"]["id"],
+            required_feature="max_papers",
+        )
+
+    dupes = find_duplicate_papers(
+        user_id=user["id"],
+        doi=data.doi or "",
+        title=data.title,
+        year=data.year,
+    )
+    if dupes and not allow_duplicate:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Duplicate paper detected already in your workspace ({dupes[0]['title']}).",
+        )
 
     try:
         paper_id = add_paper(data.model_dump(), user_id=user["id"])
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
-    return {"success": True, "paper_id": paper_id, "message": "Paper approved and added to literature review table!"}
+    return {
+        "success": True,
+        "paper_id": paper_id,
+        "duplicates_found": dupes,
+        "message": "Paper approved and added to literature review table!",
+    }
 
 
 @app.post("/api/papers/compare")
-def compare_papers(req: ComparePapersRequest, user: dict = Depends(get_current_user)):
+def compare_papers(
+    req: ComparePapersRequest,
+    x_idempotency_key: Optional[str] = Header(None),
+    user: dict = Depends(get_current_user),
+):
+    check_feature_entitlement(
+        user,
+        "allow_comparison",
+        "Side-by-side paper comparison requires Student (₹199/month) or Researcher (₹499/month).",
+    )
     unique_ids = []
     for pid in req.paper_ids:
         if pid not in unique_ids:
@@ -757,6 +947,8 @@ def compare_papers(req: ComparePapersRequest, user: dict = Depends(get_current_u
             "year": paper.get("year", ""),
             "doi": paper.get("doi", ""),
             "group_name": paper.get("group_name") or "Ungrouped",
+            "tags": paper.get("tags") or "",
+            "notes": paper.get("notes") or "",
             "scimago_quartile": paper.get("scimago_quartile") or "Unranked",
             "credibility_score": paper.get("credibility_score") or "",
             "methodology": paper.get("methodology") or "",
@@ -765,36 +957,129 @@ def compare_papers(req: ComparePapersRequest, user: dict = Depends(get_current_u
             "relevance": paper.get("relevance") or "",
             "methodology_details": (ext_det or {}).get("methodology_details") if isinstance(ext_det, dict) else None,
         })
+    check_and_consume_usage(
+        user["id"],
+        "comparison",
+        amount=1,
+        idempotency_key=req.idempotency_key or x_idempotency_key,
+    )
     return {"success": True, "papers": compared}
 
 
+@app.post("/api/projects/analyze-gaps")
+def analyze_project_research_gaps(
+    req: GapAnalysisRequest,
+    x_idempotency_key: Optional[str] = Header(None),
+    user: dict = Depends(get_current_user),
+):
+    check_feature_entitlement(
+        user,
+        "allow_gap_identification",
+        "Evidence-supported research gap identification requires Researcher (₹499/month).",
+    )
+    topic_name = "Workspace Papers"
+    if req.paper_ids:
+        selected = []
+        for pid in req.paper_ids:
+            p = get_paper(pid, user_id=user["id"])
+            if not p:
+                raise HTTPException(status_code=404, detail=f"Paper {pid} not found.")
+            selected.append(p)
+        papers = selected
+    elif req.group_id is not None:
+        grp = get_group(req.group_id, user_id=user["id"])
+        if not grp:
+            raise HTTPException(status_code=404, detail="Research project not found.")
+        topic_name = grp["name"]
+        papers = get_papers(user_id=user["id"], group_id=req.group_id)
+    else:
+        papers = get_papers(user_id=user["id"])
+
+    check_and_consume_usage(
+        user["id"],
+        "analysis",
+        amount=1,
+        idempotency_key=req.idempotency_key or x_idempotency_key,
+        ai_tokens=600,
+        estimated_cost_usd=0.0006,
+    )
+    analysis = identify_research_gaps(papers, topic_name=topic_name)
+    return {"success": True, "analysis": analysis}
+
+
+@app.post("/api/papers/citations")
+def export_citations(req: CitationsRequest, user: dict = Depends(get_current_user)):
+    if req.paper_ids:
+        papers = []
+        for pid in req.paper_ids:
+            p = get_paper(pid, user_id=user["id"])
+            if not p:
+                raise HTTPException(status_code=404, detail=f"Paper {pid} not found.")
+            papers.append(p)
+    else:
+        papers = get_papers(user_id=user["id"], group_id=req.group_id)
+    formatted = format_citations(papers, style=req.style)
+    return {"success": True, "style": req.style, "count": len(papers), "citations": formatted}
+
+
+@app.get("/api/plans")
+def get_public_plans():
+    return {"success": True, "plans": list_plans()}
+
+
 @app.get("/api/workspace/plan")
+@app.get("/api/subscription")
 def get_workspace_plan(user: dict = Depends(get_current_user)):
-    plan_id = user.get("plan") or "free"
-    plan_cfg = WORKSPACE_PLANS.get(plan_id, WORKSPACE_PLANS["free"])
-    usage = get_user_workspace_usage(user["id"])
-    return {
-        "success": True,
-        "plan": plan_cfg,
-        "usage": usage,
-        "available_plans": list(WORKSPACE_PLANS.values()),
-    }
+    snap = get_subscription_snapshot(user["id"])
+    return {"success": True, **snap}
 
 
 @app.post("/api/workspace/plan")
+@app.post("/api/billing/subscription/change")
 def set_workspace_plan(req: PlanUpdateRequest, user: dict = Depends(get_current_user)):
-    target = (req.plan or "").strip().lower()
-    if target not in WORKSPACE_PLANS:
-        raise HTTPException(status_code=400, detail="Invalid plan. Choose 'free' or 'pro'.")
-    updated_user = update_user_plan(user["id"], target)
-    plan_cfg = WORKSPACE_PLANS[target]
-    usage = get_user_workspace_usage(user["id"])
-    return {
-        "success": True,
-        "user": updated_user,
-        "plan": plan_cfg,
-        "usage": usage,
-    }
+    raw = (req.plan or "").strip().lower()
+    if raw not in ("free", "student", "researcher", "pro"):
+        raise HTTPException(status_code=400, detail="Invalid plan. Choose 'free', 'student', or 'researcher'.")
+    target = normalize_plan_id(raw)
+    result = apply_subscription_change(user_id=user["id"], target_plan_id=target, status="active")
+    return {"success": True, **result}
+
+
+@app.post("/api/billing/checkout")
+def billing_checkout(
+    req: CheckoutRequest,
+    x_idempotency_key: Optional[str] = Header(None),
+    user: dict = Depends(get_current_user),
+):
+    raw = (req.plan or "").strip().lower()
+    if raw not in ("free", "student", "researcher", "pro"):
+        raise HTTPException(status_code=400, detail="Invalid plan. Choose 'free', 'student', or 'researcher'.")
+    res = start_test_checkout(
+        user=user,
+        target_plan_id=raw,
+        idempotency_key=req.idempotency_key or x_idempotency_key,
+        auto_confirm=req.auto_confirm,
+    )
+    return {"success": True, **res}
+
+
+@app.post("/api/billing/subscription/cancel")
+def billing_cancel(req: CancelSubscriptionRequest, user: dict = Depends(get_current_user)):
+    res = cancel_user_subscription(user_id=user["id"], immediate=req.immediate)
+    return {"success": True, **res}
+
+
+@app.post("/api/billing/webhook")
+async def billing_webhook(
+    request: Request,
+    x_reflow_signature: Optional[str] = Header(None),
+):
+    raw_body = await request.body()
+    try:
+        out = process_billing_webhook(raw_body=raw_body, signature=x_reflow_signature or "")
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    return {"success": True, **out}
 
 
 @app.get("/api/papers/{paper_id}")
@@ -904,33 +1189,178 @@ def directory_search(q: str = Query(""), per_page: int = Query(12, ge=1, le=25))
     return {"success": True, **search_public_directory(query=q, per_page=per_page)}
 
 
-@app.get("/directory", response_class=HTMLResponse)
-def directory_home(request: Request, q: str = Query("")):
-    return HTMLResponse(render_directory_home_html(str(request.base_url), query=q))
+@app.get("/api/directory/papers")
+def directory_papers_api(
+    q: str = Query(""),
+    topic: str = Query(""),
+    year_from: Optional[int] = Query(None),
+    year_to: Optional[int] = Query(None),
+    quartile: str = Query(""),
+    core_rank: str = Query(""),
+    oa: bool = Query(False),
+    work_type: str = Query(""),
+    min_citations: Optional[int] = Query(None),
+    scopus_active: bool = Query(False),
+    sort_by: str = Query("citations"),
+    page: int = Query(1, ge=1, le=50),
+    per_page: int = Query(12, ge=1, le=25),
+):
+    return {
+        "success": True,
+        **search_public_papers(
+            query=q,
+            topic=topic,
+            year_from=year_from,
+            year_to=year_to,
+            quartile=quartile,
+            core_rank=core_rank,
+            open_access_only=oa,
+            work_type=work_type,
+            min_citations=min_citations,
+            scopus_active_only=scopus_active,
+            sort_by=sort_by,
+            page=page,
+            per_page=per_page,
+        ),
+    }
 
 
+@app.get("/api/directory/journals")
+def directory_journals_api(
+    q: str = Query(""),
+    quartile: str = Query(""),
+    area: str = Query(""),
+    oa: bool = Query(False),
+    page: int = Query(1, ge=1, le=200),
+    per_page: int = Query(24, ge=1, le=50),
+):
+    return {"success": True, **get_journals_directory(query=q, quartile=quartile, area=area, open_access_only=oa, page=page, per_page=per_page)}
+
+
+@app.get("/api/directory/conferences")
+def directory_conferences_api(
+    q: str = Query(""),
+    rank: str = Query(""),
+    page: int = Query(1, ge=1, le=200),
+    per_page: int = Query(25, ge=1, le=50),
+):
+    return {"success": True, **get_conferences_directory(query=q, rank=rank, page=page, per_page=per_page)}
+
+
+@app.get("/papers", response_class=HTMLResponse)
+def public_papers_directory(
+    request: Request,
+    q: str = Query(""),
+    topic: str = Query(""),
+    year_from: Optional[int] = Query(None),
+    year_to: Optional[int] = Query(None),
+    quartile: str = Query(""),
+    core_rank: str = Query(""),
+    oa: bool = Query(False),
+    work_type: str = Query(""),
+    min_citations: Optional[int] = Query(None),
+    scopus_active: bool = Query(False),
+    sort_by: str = Query("citations"),
+    page: int = Query(1, ge=1, le=50),
+):
+    return HTMLResponse(
+        render_papers_directory_html(
+            str(request.base_url),
+            query=q,
+            topic=topic,
+            year_from=year_from,
+            year_to=year_to,
+            quartile=quartile,
+            core_rank=core_rank,
+            open_access_only=oa,
+            work_type=work_type,
+            min_citations=min_citations,
+            scopus_active_only=scopus_active,
+            sort_by=sort_by,
+            page=page,
+        )
+    )
+
+
+@app.get("/papers/{slug}", response_class=HTMLResponse)
+@app.get("/directory/paper/{slug}", response_class=HTMLResponse)
+def public_paper_by_slug(slug: str, request: Request):
+    page = render_paper_detail_html(str(request.base_url), slug=slug)
+    if page is None:
+        raise HTTPException(status_code=404, detail="Paper not found in directory")
+    return HTMLResponse(page)
+
+
+@app.get("/topics", response_class=HTMLResponse)
+def public_topics_index(request: Request):
+    return HTMLResponse(render_topics_index_html(str(request.base_url)))
+
+
+@app.get("/topics/{slug}", response_class=HTMLResponse)
 @app.get("/directory/category/{slug}", response_class=HTMLResponse)
-def directory_category(slug: str, request: Request):
+def public_topic_detail(slug: str, request: Request):
     page = render_category_page_html(slug, str(request.base_url))
     if page is None:
         raise HTTPException(status_code=404, detail="Research category not found")
     return HTMLResponse(page)
 
 
+@app.get("/journals", response_class=HTMLResponse)
+def public_journals_directory(
+    request: Request,
+    q: str = Query(""),
+    quartile: str = Query(""),
+    area: str = Query(""),
+    oa: bool = Query(False),
+    page: int = Query(1, ge=1, le=200),
+):
+    return HTMLResponse(
+        render_journals_directory_html(
+            str(request.base_url),
+            query=q,
+            quartile=quartile,
+            area=area,
+            open_access_only=oa,
+            page=page,
+        )
+    )
+
+
+@app.get("/journals/{slug}", response_class=HTMLResponse)
+def public_journal_profile(slug: str, request: Request):
+    page = render_journal_profile_html(slug, str(request.base_url))
+    if page is None:
+        raise HTTPException(status_code=404, detail="Journal profile not found")
+    return HTMLResponse(page)
+
+
+@app.get("/conferences", response_class=HTMLResponse)
+def public_conferences_directory(
+    request: Request,
+    q: str = Query(""),
+    rank: str = Query(""),
+    page: int = Query(1, ge=1, le=200),
+):
+    return HTMLResponse(render_conferences_directory_html(str(request.base_url), query=q, rank=rank, page=page))
+
+
+@app.get("/collections", response_class=HTMLResponse)
+def public_collections_index(request: Request):
+    return HTMLResponse(render_collections_index_html(str(request.base_url)))
+
+
+@app.get("/collections/{slug}", response_class=HTMLResponse)
 @app.get("/directory/collection/{slug}", response_class=HTMLResponse)
-def directory_collection(slug: str, request: Request):
+def public_collection_detail(slug: str, request: Request):
     page = render_collection_page_html(slug, str(request.base_url))
     if page is None:
         raise HTTPException(status_code=404, detail="Curated collection not found")
     return HTMLResponse(page)
 
 
-@app.get("/directory/paper/{slug}", response_class=HTMLResponse)
-def directory_paper_by_slug(slug: str, request: Request):
-    page = render_paper_detail_html(str(request.base_url), slug=slug)
-    if page is None:
-        raise HTTPException(status_code=404, detail="Paper not found in directory")
-    return HTMLResponse(page)
+@app.get("/directory", response_class=HTMLResponse)
+def directory_home(request: Request, q: str = Query("")):
+    return HTMLResponse(render_directory_home_html(str(request.base_url), query=q))
 
 
 @app.get("/directory/paper", response_class=HTMLResponse)
@@ -950,7 +1380,19 @@ def sitemap_xml(request: Request):
 @app.get("/robots.txt")
 def robots_txt(request: Request):
     base = str(request.base_url).rstrip("/")
-    txt = f"User-agent: *\nAllow: /\nAllow: /directory\nDisallow: /api/\nSitemap: {base}/sitemap.xml\n"
+    txt = (
+        "User-agent: *\n"
+        "Allow: /landing.html\n"
+        "Allow: /papers\n"
+        "Allow: /topics\n"
+        "Allow: /journals\n"
+        "Allow: /conferences\n"
+        "Allow: /collections\n"
+        "Disallow: /api/\n"
+        "Disallow: /exports/\n"
+        "Disallow: /?\n"
+        f"Sitemap: {base}/sitemap.xml\n"
+    )
     return PlainTextResponse(txt, media_type="text/plain")
 
 

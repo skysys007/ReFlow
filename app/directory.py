@@ -1,9 +1,14 @@
 import html
 import json
+import re
+import sqlite3
+import urllib.parse
 from typing import Optional
 
 from .academic_api import clean_doi, search_crossref, search_openalex_work, search_papers
-from .rankings import lookup_core_conference, lookup_sjr_venue, search_venues
+from .database import get_cached_public_paper, set_cached_public_paper
+from .evaluator import format_percentile
+from .rankings import RANKINGS_DB_PATH, lookup_core_conference, lookup_sjr_venue, search_venues
 
 RESEARCH_CATEGORIES = [
     {
@@ -369,10 +374,51 @@ CURATED_PAPERS = [
 ]
 
 _CATEGORY_BY_SLUG = {c["slug"]: c for c in RESEARCH_CATEGORIES}
+# Dedicated SEO topic aliases requested for high-intent research verticals
+TOPIC_ALIASES = {
+    "machine-learning": {
+        "slug": "machine-learning",
+        "name": "Machine Learning",
+        "area": "Computer Science",
+        "tagline": "Foundation models, representation learning, federated optimization, and applied AI.",
+        "queries": ["transformer architecture", "federated learning", "machine learning clinical prediction"],
+        "keywords": ["learning", "transformer", "lora", "rag", "attention", "reasoning", "privacy", "fedavg", "fedprox"],
+    },
+    "healthcare": {
+        "slug": "healthcare",
+        "name": "Healthcare & Clinical AI",
+        "area": "Medicine",
+        "tagline": "Clinical decision support, diagnostic imaging, genomics, and population health analytics.",
+        "queries": ["hypertension prediction machine learning", "diabetic retinopathy deep learning", "clinical AI validation"],
+        "keywords": ["hypertension", "clinical", "retinopathy", "pneumonia", "alphafold", "medicine", "health"],
+    },
+}
 _COLLECTION_BY_SLUG = {c["slug"]: c for c in CURATED_COLLECTIONS}
 _PAPER_BY_SLUG = {p["slug"]: p for p in CURATED_PAPERS}
 
 _ENRICHED_CATALOG_CACHE: Optional[dict] = None
+
+
+def _slugify(text: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    return s[:72] or "item"
+
+
+def _journal_slug(venue: dict) -> str:
+    sid = venue.get("source_id") or venue.get("sourceid") or ""
+    title_slug = _slugify(venue.get("title") or "journal")
+    return f"{sid}-{title_slug}" if sid else title_slug
+
+
+def _compute_bibliometric_score(paper: dict) -> Optional[int]:
+    q_pts = {"Q1": 55, "Q2": 42, "Q3": 28, "Q4": 16}.get(paper.get("quartile") or "Unranked", 10)
+    core_pts = {"A*": 55, "A": 44, "B": 32, "C": 20}.get(paper.get("core_rank") or "", 0)
+    venue_pts = max(q_pts, core_pts)
+    if venue_pts <= 10 and not paper.get("scopus_active"):
+        return None
+    cites = int(paper.get("cited_by_count") or 0)
+    cite_pts = 35 if cites >= 500 else (28 if cites >= 100 else (20 if cites >= 25 else (12 if cites >= 5 else 6)))
+    return min(100, venue_pts + cite_pts + (10 if paper.get("scopus_active") else 0))
 
 
 def _enrich_paper_venue_badge(paper: dict) -> dict:
@@ -383,7 +429,12 @@ def _enrich_paper_venue_badge(paper: dict) -> dict:
     item["sjr"] = sjr.get("sjr") if sjr.get("found") else None
     item["h_index"] = sjr.get("h_index") if sjr.get("found") else None
     item["scopus_active"] = bool(sjr.get("is_active_in_scopus")) if sjr.get("found") else False
+    item["journal_source_id"] = sjr.get("source_id") if sjr.get("found") else None
+    item["journal_slug"] = _journal_slug(sjr) if sjr.get("found") else ""
     item["core_rank"] = core.get("rank") if core.get("found") else None
+    item["work_type"] = item.get("work_type") or ("conference-paper" if item["core_rank"] else "journal-article")
+    item["is_oa"] = bool(item.get("is_oa", True if "arXiv" in (item.get("doi") or "") else False))
+    item["bibliometric_score"] = _compute_bibliometric_score(item)
     return item
 
 
@@ -406,6 +457,20 @@ def get_directory_catalog() -> dict:
             "curated_paper_count": len(cat_papers),
         })
 
+    topics_out = []
+    for slug, t_cfg in TOPIC_ALIASES.items():
+        venue_data = search_venues(area=t_cfg["area"], active_only=True, sort_by="rank", limit=5, offset=0)
+        kws = t_cfg.get("keywords", [])
+        t_papers = [
+            p for p in enriched_papers
+            if any(kw in p["title"].lower() or kw in p["topic"].lower() or kw in p["summary"].lower() for kw in kws)
+        ]
+        topics_out.append({
+            **t_cfg,
+            "active_venue_count": venue_data.get("total", 0),
+            "curated_paper_count": len(t_papers),
+        })
+
     collections_out = []
     for col in CURATED_COLLECTIONS:
         col_papers = [paper_map[s] for s in col["paper_slugs"] if s in paper_map]
@@ -417,6 +482,7 @@ def get_directory_catalog() -> dict:
 
     _ENRICHED_CATALOG_CACHE = {
         "categories": categories_out,
+        "topics": topics_out,
         "collections": collections_out,
         "papers": enriched_papers,
     }
@@ -424,20 +490,42 @@ def get_directory_catalog() -> dict:
 
 
 def get_category_detail(slug: str) -> Optional[dict]:
-    cat = _CATEGORY_BY_SLUG.get(slug)
-    if not cat:
-        return None
     catalog = get_directory_catalog()
-    cat_summary = next((c for c in catalog["categories"] if c["slug"] == slug), cat)
-    q1_venues = search_venues(area=cat["area"], quartile="Q1", active_only=True, sort_by="rank", limit=12, offset=0)
-    cat_papers = [p for p in catalog["papers"] if p["category_slug"] == slug]
-    cat_collections = [c for c in catalog["collections"] if c["category_slug"] == slug]
+    cat = _CATEGORY_BY_SLUG.get(slug)
+    if cat:
+        cat_summary = next((c for c in catalog["categories"] if c["slug"] == slug), cat)
+        q1_venues = search_venues(area=cat["area"], quartile="Q1", active_only=True, sort_by="rank", limit=12, offset=0)
+        cat_papers = [p for p in catalog["papers"] if p["category_slug"] == slug]
+        cat_collections = [c for c in catalog["collections"] if c["category_slug"] == slug]
+        return {
+            "category": cat_summary,
+            "top_q1_venues": q1_venues.get("venues", []),
+            "total_q1_venues": q1_venues.get("total", 0),
+            "papers": cat_papers,
+            "collections": cat_collections,
+        }
+    topic = TOPIC_ALIASES.get(slug)
+    if not topic:
+        return None
+    t_summary = next((t for t in catalog.get("topics", []) if t["slug"] == slug), topic)
+    q1_venues = search_venues(area=topic["area"], quartile="Q1", active_only=True, sort_by="rank", limit=12, offset=0)
+    kws = topic.get("keywords", [])
+    t_papers = [
+        p for p in catalog["papers"]
+        if any(kw in p["title"].lower() or kw in p["topic"].lower() or kw in p["summary"].lower() for kw in kws)
+    ]
+    t_collections = [
+        c for c in catalog["collections"]
+        if c["category_slug"] == slug or c["slug"].split("-")[0] in " ".join(kws)
+        or (slug == "machine-learning" and "model" in c["slug"])
+        or (slug == "healthcare" and "clinical" in c["slug"])
+    ]
     return {
-        "category": cat_summary,
+        "category": t_summary,
         "top_q1_venues": q1_venues.get("venues", []),
         "total_q1_venues": q1_venues.get("total", 0),
-        "papers": cat_papers,
-        "collections": cat_collections,
+        "papers": t_papers,
+        "collections": t_collections,
     }
 
 
@@ -450,12 +538,50 @@ def get_collection_detail(slug: str) -> Optional[dict]:
     return None
 
 
+def _find_related_papers(paper: dict, catalog: dict, limit: int = 4) -> list[dict]:
+    related = []
+    cat_slug = paper.get("category_slug") or ""
+    col_slug = paper.get("collection_slug") or ""
+    seen = {paper.get("slug") or paper.get("doi") or paper.get("title")}
+    for cand in catalog["papers"]:
+        key = cand.get("slug") or cand.get("doi") or cand.get("title")
+        if key in seen:
+            continue
+        if (col_slug and cand.get("collection_slug") == col_slug) or (
+            cat_slug and cand.get("category_slug") == cat_slug
+        ):
+            seen.add(key)
+            related.append(cand)
+            if len(related) >= limit:
+                break
+    if len(related) < limit:
+        for cand in catalog["papers"]:
+            key = cand.get("slug") or cand.get("doi") or cand.get("title")
+            if key not in seen:
+                seen.add(key)
+                related.append(cand)
+                if len(related) >= limit:
+                    break
+    return related
+
+
 def get_public_paper_detail(slug: Optional[str] = None, doi: Optional[str] = None) -> Optional[dict]:
     catalog = get_directory_catalog()
     if slug:
         for p in catalog["papers"]:
             if p["slug"] == slug:
-                return {"paper": p, "source": "curated"}
+                return {
+                    "paper": p,
+                    "source": "curated",
+                    "related_papers": _find_related_papers(p, catalog),
+                }
+        cached = get_cached_public_paper(slug=slug)
+        if cached:
+            return {
+                "paper": cached,
+                "source": "cache",
+                "related_papers": _find_related_papers(cached, catalog),
+            }
         return None
 
     cleaned_doi = clean_doi(doi or "")
@@ -464,7 +590,19 @@ def get_public_paper_detail(slug: Optional[str] = None, doi: Optional[str] = Non
 
     for p in catalog["papers"]:
         if p["doi"].lower() == cleaned_doi.lower():
-            return {"paper": p, "source": "curated"}
+            return {
+                "paper": p,
+                "source": "curated",
+                "related_papers": _find_related_papers(p, catalog),
+            }
+
+    cached = get_cached_public_paper(doi=cleaned_doi)
+    if cached:
+        return {
+            "paper": cached,
+            "source": "cache",
+            "related_papers": _find_related_papers(cached, catalog),
+        }
 
     work = search_openalex_work(cleaned_doi) or search_crossref(cleaned_doi)
     if not work:
@@ -486,9 +624,139 @@ def get_public_paper_detail(slug: Optional[str] = None, doi: Optional[str] = Non
         "fwci": work.get("fwci"),
         "is_oa": bool(work.get("is_oa")),
         "pdf_url": work.get("pdf_url") or "",
-        "landing_url": work.get("landing_url") or "",
+        "landing_url": work.get("landing_url") or (f"https://doi.org/{cleaned_doi}" if cleaned_doi else ""),
+        "work_type": work.get("work_type") or "journal-article",
     })
-    return {"paper": enriched, "source": "registry"}
+    set_cached_public_paper(enriched)
+    return {
+        "paper": enriched,
+        "source": "registry",
+        "related_papers": _find_related_papers(enriched, catalog),
+    }
+
+
+def search_public_papers(
+    *,
+    query: str = "",
+    topic: str = "",
+    year_from: Optional[int] = None,
+    year_to: Optional[int] = None,
+    quartile: str = "",
+    core_rank: str = "",
+    open_access_only: bool = False,
+    work_type: str = "",
+    min_citations: Optional[int] = None,
+    scopus_active_only: bool = False,
+    sort_by: str = "citations",
+    page: int = 1,
+    per_page: int = 12,
+) -> dict:
+    catalog = get_directory_catalog()
+    q = (query or "").strip()
+    q_lower = q.lower()
+    topic_norm = (topic or "").strip().lower()
+
+    candidates = list(catalog["papers"])
+    if q:
+        raw = search_papers(
+            query=q,
+            provider="auto",
+            year_from=year_from,
+            year_to=year_to,
+            open_access_only=open_access_only,
+            core_only=bool(core_rank),
+            sort_by="citations" if sort_by == "citations" else "relevance",
+            page=1,
+            per_page=min(20, max(per_page, 12)),
+        )
+        seen_dois = {p["doi"].lower() for p in candidates if p.get("doi")}
+        for w in raw.get("results", []):
+            doi = (w.get("doi") or "").strip()
+            if doi and doi.lower() in seen_dois:
+                continue
+            item = _enrich_paper_venue_badge({
+                "slug": "",
+                "title": w.get("title") or "Untitled Paper",
+                "author": w.get("author") or "Unknown Authors",
+                "journal": w.get("journal") or "Unknown Venue",
+                "issn": w.get("issn") or "",
+                "year": str(w.get("year") or ""),
+                "doi": doi,
+                "category_slug": "",
+                "collection_slug": "",
+                "topic": w.get("topic") or w.get("field") or "",
+                "summary": (w.get("abstract") or "")[:360],
+                "cited_by_count": w.get("cited_by_count", 0),
+                "is_oa": bool(w.get("is_oa")),
+                "work_type": w.get("work_type") or "journal-article",
+                "landing_url": w.get("landing_url") or (f"https://doi.org/{doi}" if doi else ""),
+            })
+            if doi:
+                set_cached_public_paper(item)
+            candidates.append(item)
+
+    filtered = []
+    for p in candidates:
+        if q_lower:
+            hay = " ".join([
+                p.get("title") or "",
+                p.get("author") or "",
+                p.get("journal") or "",
+                p.get("topic") or "",
+                p.get("summary") or "",
+                p.get("doi") or "",
+            ]).lower()
+            if q_lower not in hay:
+                continue
+        if topic_norm:
+            alias = TOPIC_ALIASES.get(topic_norm)
+            if alias:
+                kws = alias.get("keywords", [])
+                hay_t = f"{p.get('title','')} {p.get('topic','')} {p.get('summary','')}".lower()
+                if p.get("category_slug") != topic_norm and not any(k in hay_t for k in kws):
+                    continue
+            elif (p.get("category_slug") or "").lower() != topic_norm and topic_norm not in (p.get("topic") or "").lower():
+                continue
+        if year_from or year_to:
+            try:
+                yr_i = int(str(p.get("year") or "0")[:4])
+            except ValueError:
+                yr_i = 0
+            if year_from and yr_i < year_from:
+                continue
+            if year_to and yr_i > year_to:
+                continue
+        if quartile and quartile != "all" and (p.get("quartile") or "").upper() != quartile.upper():
+            continue
+        if core_rank and core_rank != "all" and (p.get("core_rank") or "").upper() != core_rank.upper():
+            continue
+        if open_access_only and not p.get("is_oa"):
+            continue
+        if scopus_active_only and not p.get("scopus_active"):
+            continue
+        if work_type and work_type != "all" and (p.get("work_type") or "") != work_type:
+            continue
+        if min_citations is not None and int(p.get("cited_by_count") or 0) < int(min_citations):
+            continue
+        filtered.append(p)
+
+    if sort_by == "year":
+        filtered.sort(key=lambda x: int(str(x.get("year") or "0")[:4] or 0), reverse=True)
+    elif sort_by == "score":
+        filtered.sort(key=lambda x: int(x.get("bibliometric_score") or 0), reverse=True)
+    else:
+        filtered.sort(key=lambda x: int(x.get("cited_by_count") or 0), reverse=True)
+
+    total = len(filtered)
+    start = (max(1, page) - 1) * per_page
+    paged = filtered[start:start + per_page]
+    return {
+        "results": paged,
+        "total": total,
+        "page": max(1, page),
+        "per_page": per_page,
+        "has_more": start + len(paged) < total,
+    }
 
 
 def search_public_directory(query: str, per_page: int = 12) -> dict:
@@ -516,7 +784,7 @@ def search_public_directory(query: str, per_page: int = 12) -> dict:
         doi = (w.get("doi") or "").strip()
         if doi and doi.lower() in seen_dois:
             continue
-        remote_matches.append(_enrich_paper_venue_badge({
+        item = _enrich_paper_venue_badge({
             "slug": "",
             "title": w.get("title") or "Untitled Paper",
             "author": w.get("author") or "Unknown Authors",
@@ -528,13 +796,115 @@ def search_public_directory(query: str, per_page: int = 12) -> dict:
             "summary": (w.get("abstract") or "")[:360],
             "cited_by_count": w.get("cited_by_count", 0),
             "is_oa": bool(w.get("is_oa")),
-        }))
+        })
+        if doi:
+            set_cached_public_paper(item)
+        remote_matches.append(item)
     return {
         "query": q,
         "provider": raw.get("provider", "openalex"),
         "local_matches": local_matches,
         "remote_matches": remote_matches,
     }
+
+
+def get_journals_directory(
+    query: str = "",
+    quartile: str = "",
+    area: str = "",
+    open_access_only: bool = False,
+    page: int = 1,
+    per_page: int = 24,
+) -> dict:
+    offset = (max(1, page) - 1) * per_page
+    data = search_venues(
+        query=query,
+        quartile=quartile,
+        area=area,
+        venue_type="journal",
+        open_access_only=open_access_only,
+        active_only=True,
+        sort_by="rank",
+        limit=per_page,
+        offset=offset,
+    )
+    venues = []
+    for v in data.get("venues", []):
+        v["slug"] = _journal_slug(v)
+        venues.append(v)
+    return {
+        "journals": venues,
+        "total": data.get("total", 0),
+        "page": max(1, page),
+        "per_page": per_page,
+        "has_more": offset + len(venues) < data.get("total", 0),
+    }
+
+
+def get_journal_profile_by_slug(slug: str) -> Optional[dict]:
+    if not slug:
+        return None
+    m = re.match(r"^(\d+)(?:-|$)", slug.strip())
+    venue = None
+    if m:
+        venue = lookup_sjr_venue(source_id=m.group(1))
+    if not venue or not venue.get("found"):
+        # Fallback to normalized title match
+        venue = lookup_sjr_venue(journal_name=slug.replace("-", " "))
+    if not venue or not venue.get("found"):
+        return None
+    venue["slug"] = _journal_slug(venue)
+    catalog = get_directory_catalog()
+    related_papers = [
+        p for p in catalog["papers"]
+        if (p.get("journal") or "").lower() == (venue.get("title") or "").lower()
+        or str(p.get("journal_source_id") or "") == str(venue.get("source_id") or "")
+    ]
+    return {"journal": venue, "papers": related_papers}
+
+
+def get_conferences_directory(
+    query: str = "",
+    rank: str = "",
+    page: int = 1,
+    per_page: int = 25,
+) -> dict:
+    if not RANKINGS_DB_PATH.exists():
+        return {"conferences": [], "total": 0, "page": 1, "per_page": per_page, "has_more": False}
+    conn = sqlite3.connect(RANKINGS_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        clauses = []
+        params = []
+        q = (query or "").strip().lower()
+        if q:
+            clauses.append("(LOWER(title) LIKE ? OR LOWER(COALESCE(acronym, '')) LIKE ? OR LOWER(COALESCE(for_code, '')) LIKE ?)")
+            params.extend([f"%{q}%"] * 3)
+        if rank and rank in ("A*", "A", "B", "C"):
+            clauses.append("rank = ?")
+            params.append(rank)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        total = conn.execute(f"SELECT COUNT(*) FROM core_conferences {where_sql}", params).fetchone()[0]
+        offset = (max(1, page) - 1) * per_page
+        rows = conn.execute(
+            f"""
+            SELECT core_id, title, acronym, rank, for_code, source
+            FROM core_conferences {where_sql}
+            ORDER BY CASE rank WHEN 'A*' THEN 1 WHEN 'A' THEN 2 WHEN 'B' THEN 3 ELSE 4 END ASC, LOWER(title) ASC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, per_page, offset],
+        ).fetchall()
+        confs = [dict(r) for r in rows]
+        return {
+            "conferences": confs,
+            "total": int(total),
+            "page": max(1, page),
+            "per_page": per_page,
+            "has_more": offset + len(confs) < int(total),
+        }
+    finally:
+        conn.close()
 
 
 def _esc(val) -> str:
@@ -562,6 +932,8 @@ def _render_directory_shell(
     description: str,
     canonical_url: str,
     body_html: str,
+    active_nav: str = "discover",
+    robots: str = "index, follow",
     json_ld: Optional[dict] = None,
 ) -> str:
     ld_script = (
@@ -569,6 +941,10 @@ def _render_directory_shell(
         if json_ld
         else ""
     )
+
+    def _nav_cls(key: str) -> str:
+        return "nav-tab-active" if active_nav == key else "nav-tab"
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -577,6 +953,7 @@ def _render_directory_shell(
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=1" />
   <title>{_esc(title)}</title>
   <meta name="description" content="{_esc(description)}" />
+  <meta name="robots" content="{_esc(robots)}" />
   <link rel="canonical" href="{_esc(canonical_url)}" />
   <meta property="og:title" content="{_esc(title)}" />
   <meta property="og:description" content="{_esc(description)}" />
@@ -600,7 +977,7 @@ def _render_directory_shell(
 <body class="flex flex-col bg-[#fcfcfd] text-[#141314]">
   <header class="app-header">
     <div class="app-header-inner">
-      <a href="/landing.html" class="brand-logo-link inline-flex items-center gap-2.5 shrink-0" aria-label="ReFlow home" data-tooltip="ReFlow · Overview">
+      <a href="/landing.html" class="brand-logo-link inline-flex items-center gap-2.5 shrink-0" aria-label="ReFlow home" data-tooltip="ReFlow · Research Workflow">
         <svg class="brand-mark" width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
           <rect width="28" height="28" rx="8" fill="#141314"/>
           <path d="M8 10.5H20" stroke="#fcfcfd" stroke-width="2" stroke-linecap="round"/>
@@ -610,15 +987,17 @@ def _render_directory_shell(
         <span class="font-display text-[18px] font-medium tracking-[-0.02em] text-[#141314]">ReFlow</span>
       </a>
 
-      <nav class="app-nav" aria-label="Directory navigation">
-        <a href="/directory" class="nav-tab-active"><span>Directory</span></a>
-        <a href="/directory#categories" class="nav-tab"><span>Categories</span></a>
-        <a href="/directory#collections" class="nav-tab"><span>Collections</span></a>
-        <a href="/" class="nav-tab"><span>Private Workspace</span></a>
+      <nav class="app-nav" aria-label="Public directory navigation">
+        <a href="/papers" class="{_nav_cls('discover')}"><span>Discover</span></a>
+        <a href="/topics" class="{_nav_cls('topics')}"><span>Topics</span></a>
+        <a href="/journals" class="{_nav_cls('journals')}"><span>Journals</span></a>
+        <a href="/conferences" class="{_nav_cls('conferences')}"><span>Conferences</span></a>
+        <a href="/collections" class="{_nav_cls('collections')}"><span>Collections</span></a>
+        <a href="/landing.html#pricing" class="nav-tab"><span>Pricing</span></a>
       </nav>
 
       <div class="flex items-center gap-2 shrink-0">
-        <a href="/landing.html#pricing" class="btn-pill-secondary !h-9 !px-4 !text-[13px] hidden md:inline-flex">Plans</a>
+        <a href="/?action=signin" class="btn-pill-secondary !h-9 !px-4 !text-[13px]">Sign in</a>
         <a href="/" class="btn-pill-primary !h-9 !px-4 !text-[12.5px]">Open Workspace</a>
       </div>
     </div>
@@ -633,12 +1012,15 @@ def _render_directory_shell(
       <div class="flex flex-wrap items-center gap-3">
         <a href="/landing.html" class="font-display font-medium text-[#141314]">ReFlow</a>
         <span>·</span>
-        <span>Public Research Directory · Free scholarly metadata &amp; SCImago/CORE rankings.</span>
+        <span>Open entry to an end-to-end academic research workflow — venue vetting, extraction, comparison &amp; literature matrices.</span>
       </div>
       <div class="flex items-center gap-5">
-        <a href="/directory" class="hover:text-[#141314] transition">Directory</a>
-        <a href="/" class="hover:text-[#141314] transition">Workspace</a>
-        <a href="/landing.html#pricing" class="hover:text-[#141314] transition">Free &amp; Pro</a>
+        <a href="/papers" class="hover:text-[#141314] transition">Papers</a>
+        <a href="/topics" class="hover:text-[#141314] transition">Topics</a>
+        <a href="/journals" class="hover:text-[#141314] transition">Journals</a>
+        <a href="/conferences" class="hover:text-[#141314] transition">Conferences</a>
+        <a href="/collections" class="hover:text-[#141314] transition">Collections</a>
+        <a href="/landing.html#pricing" class="hover:text-[#141314] transition">Pricing</a>
       </div>
     </div>
   </footer>
@@ -648,36 +1030,48 @@ def _render_directory_shell(
 
 def _render_paper_card_html(p: dict) -> str:
     detail_href = (
-        f"/directory/paper/{_esc(p['slug'])}"
+        f"/papers/{_esc(p['slug'])}"
         if p.get("slug")
-        else f"/directory/paper?doi={_esc(p.get('doi', ''))}"
+        else f"/directory/paper?doi={urllib.parse.quote(str(p.get('doi') or ''))}"
     )
     eval_href = f"/?tab=evaluator&doi={_esc(p.get('doi', ''))}" if p.get("doi") else "/?tab=evaluator"
+    journal_href = f"/journals/{_esc(p['journal_slug'])}" if p.get("journal_slug") else ""
+    cat_href = f"/topics/{_esc(p['category_slug'])}" if p.get("category_slug") else ""
+    cites = p.get("cited_by_count")
+    bib_score = p.get("bibliometric_score")
     return f"""
     <article class="paper-card p-6 space-y-4">
       <div class="flex flex-col md:flex-row md:items-start justify-between gap-4">
         <div class="space-y-1.5 flex-1">
           <div class="flex flex-wrap items-center gap-2 text-[12px] text-[#5c5c5c]">
             <span>{_esc(p.get('year') or '—')}</span>
-            {f'<span>·</span><span>{_esc(p["topic"])}</span>' if p.get("topic") else ""}
+            {f'<span>·</span><a href="{cat_href}" class="hover:underline">{_esc(p["topic"])}</a>' if (p.get("topic") and cat_href) else (f'<span>·</span><span>{_esc(p["topic"])}</span>' if p.get("topic") else "")}
+            {f'<span>·</span><span class="tabular-nums">{int(cites):,} citations</span>' if cites is not None else ""}
             {f'<span>·</span><a href="https://doi.org/{_esc(p["doi"])}" target="_blank" rel="noopener noreferrer" class="underline decoration-[#d4d4dc] underline-offset-2 hover:text-[#141314]">{_esc(p["doi"])}</a>' if p.get("doi") else ""}
           </div>
           <h3 class="font-display text-[19px] font-medium text-[#141314] leading-snug">
             <a href="{detail_href}" class="hover:text-[#1e40af] transition">{_esc(p['title'])}</a>
           </h3>
           <p class="text-[13px] text-[#454545]">{_esc(p['author'])}</p>
-          <div class="text-[13px] font-medium text-[#141314]">{_esc(p['journal'])}</div>
+          <div class="text-[13px] font-medium text-[#141314]">
+            {f'<a href="{journal_href}" class="hover:underline">{_esc(p["journal"])}</a>' if journal_href else _esc(p['journal'])}
+          </div>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 shrink-0">
           {_venue_tier_badge(p)}
+          {f'<span class="neutral-pill">Score {bib_score}/100</span>' if bib_score is not None else ""}
           {f'<span class="neutral-pill">SJR {p["sjr"]}</span>' if p.get("sjr") is not None else ""}
+          {'<span class="status-pill"><span class="dot"></span>Open Access</span>' if p.get("is_oa") else ""}
           {'<span class="status-pill"><span class="dot"></span>Scopus Active</span>' if p.get("scopus_active") else ""}
         </div>
       </div>
       {f'<p class="text-[13.5px] text-[#454545] leading-relaxed">{_esc(p["summary"])}</p>' if p.get("summary") else ""}
       <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#e8e8ea]">
-        <a href="{detail_href}" class="text-[12.5px] font-medium text-[#141314] hover:underline underline-offset-4">Public paper metadata →</a>
-        <a href="{eval_href}" class="btn-pill-primary !h-8 !px-4 !text-[12px]">Extract methods &amp; save to workspace</a>
+        <a href="{detail_href}" class="text-[12.5px] font-medium text-[#141314] hover:underline underline-offset-4">Inspect metadata &amp; citations →</a>
+        <div class="flex flex-wrap items-center gap-2">
+          <a href="{eval_href}&action=save" class="btn-pill-secondary !h-8 !px-3.5 !text-[12px]">Save to workspace</a>
+          <a href="{eval_href}" class="btn-pill-primary !h-8 !px-4 !text-[12px]">Extract methodology →</a>
+        </div>
       </div>
     </article>"""
 
@@ -708,7 +1102,7 @@ def render_directory_home_html(base_url: str, query: str = "") -> str:
 
     cat_cards = "".join(
         f"""
-        <a href="/directory/category/{_esc(c['slug'])}" class="framed-panel p-5 hover:border-[#ccccd2] transition flex flex-col justify-between gap-3">
+        <a href="/topics/{_esc(c['slug'])}" class="framed-panel p-5 hover:border-[#ccccd2] transition flex flex-col justify-between gap-3">
           <div class="space-y-1.5">
             <div class="flex items-center justify-between gap-2">
               <h3 class="font-display text-[17px] font-medium text-[#141314]">{_esc(c['name'])}</h3>
@@ -716,14 +1110,14 @@ def render_directory_home_html(base_url: str, query: str = "") -> str:
             </div>
             <p class="text-[13px] text-[#5c5c5c] leading-relaxed">{_esc(c['tagline'])}</p>
           </div>
-          <span class="text-[12.5px] font-medium text-[#141314]">Browse category →</span>
+          <span class="text-[12.5px] font-medium text-[#141314]">Browse topic →</span>
         </a>"""
         for c in catalog["categories"]
     )
 
     col_cards = "".join(
         f"""
-        <a href="/directory/collection/{_esc(col['slug'])}" class="framed-panel p-6 hover:border-[#ccccd2] transition flex flex-col justify-between gap-4">
+        <a href="/collections/{_esc(col['slug'])}" class="framed-panel p-6 hover:border-[#ccccd2] transition flex flex-col justify-between gap-4">
           <div class="space-y-2">
             <span class="status-pill"><span class="dot"></span>{col['paper_count']} curated papers</span>
             <h3 class="font-display text-[20px] font-medium text-[#141314] leading-snug">{_esc(col['title'])}</h3>
@@ -757,16 +1151,16 @@ def render_directory_home_html(base_url: str, query: str = "") -> str:
         <div class="framed-panel divide-y divide-[#ececef] text-[13px]">
           <div class="p-3.5 grid grid-cols-2 gap-4 bg-[#fafafb] font-medium text-[#5c5c5c]">
             <span>Public Directory (Free Entry)</span>
-            <span>Private Workflow (Free &amp; Pro)</span>
+            <span>Private Workflow (Free · Student · Researcher)</span>
           </div>
           <div class="p-3.5 grid grid-cols-2 gap-4"><span>Curated topic &amp; paper index</span><span class="font-medium text-[#141314]">Topic-grouped research projects</span></div>
           <div class="p-3.5 grid grid-cols-2 gap-4"><span>SCImago &amp; CORE tier snapshots</span><span class="font-medium text-[#141314]">Evidence-backed method extraction</span></div>
           <div class="p-3.5 grid grid-cols-2 gap-4"><span>Curated reading collections</span><span class="font-medium text-[#141314]">9-column synthesis &amp; matrix exports</span></div>
-          <div class="p-3.5 grid grid-cols-2 gap-4"><span>Public paper &amp; venue metadata</span><span class="font-medium text-[#141314]">Side-by-side paper comparison</span></div>
+          <div class="p-3.5 grid grid-cols-2 gap-4"><span>Public paper &amp; venue metadata</span><span class="font-medium text-[#141314]">Side-by-side comparison &amp; gap analysis</span></div>
         </div>
         <div class="flex flex-wrap gap-2">
           <a href="/" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Start Research Workflow</a>
-          <a href="/landing.html#pricing" class="btn-pill-secondary !h-9 !px-4 !text-[13px]">Compare Free &amp; Pro</a>
+          <a href="/landing.html#pricing" class="btn-pill-secondary !h-9 !px-4 !text-[13px]">View Free · ₹199 · ₹499 Plans</a>
         </div>
       </div>
     </section>
@@ -804,13 +1198,15 @@ def render_directory_home_html(base_url: str, query: str = "") -> str:
     return _render_directory_shell(
         title="ReFlow Research Directory — Entry Point to the Complete Research Workflow",
         description="Browse academic categories, curated collections, and venue-verified paper metadata before moving into ReFlow's complete extraction, comparison, and literature review workflow.",
-        canonical_url=f"{base}/directory",
+        canonical_url=f"{base}/papers",
         body_html=body,
+        active_nav="discover",
+        robots="noindex, follow" if query.strip() else "index, follow",
         json_ld={
             "@context": "https://schema.org",
             "@type": "CollectionPage",
             "name": "ReFlow Research Directory & Workflow Entry",
-            "url": f"{base}/directory",
+            "url": f"{base}/papers",
             "description": "Public research categories, curated collections, and verified metadata connecting directly to ReFlow's end-to-end literature review workflow.",
         },
     )
@@ -822,13 +1218,13 @@ def render_category_page_html(slug: str, base_url: str) -> Optional[str]:
         return None
     cat = detail["category"]
     base = base_url.rstrip("/")
-    canonical = f"{base}/directory/category/{cat['slug']}"
+    canonical = f"{base}/topics/{cat['slug']}"
 
     venue_rows = "".join(
         f"""
         <tr class="hover:bg-[#fafafb]">
           <td class="py-3 px-4 tabular-nums font-medium text-[#5c5c5c]">#{v['rank']:,}</td>
-          <td class="py-3 px-4 font-medium text-[#141314]">{_esc(v['title'])}<div class="text-[11.5px] font-normal text-[#5c5c5c]">{_esc(v.get('publisher') or '')}</div></td>
+          <td class="py-3 px-4 font-medium text-[#141314]"><a href="/journals/{_esc(_journal_slug(v))}" class="hover:text-[#1e40af] hover:underline">{_esc(v['title'])}</a><div class="text-[11.5px] font-normal text-[#5c5c5c]">{_esc(v.get('publisher') or '')}</div></td>
           <td class="py-3 px-4">{_venue_tier_badge(v)}</td>
           <td class="py-3 px-4 text-right tabular-nums">{v.get('sjr') if v.get('sjr') is not None else '—'}</td>
           <td class="py-3 px-4 text-right tabular-nums">{v.get('h_index') if v.get('h_index') is not None else '—'}</td>
@@ -836,16 +1232,16 @@ def render_category_page_html(slug: str, base_url: str) -> Optional[str]:
         for v in detail["top_q1_venues"]
     )
     paper_cards = "".join(_render_paper_card_html(p) for p in detail["papers"]) or (
-        '<div class="framed-panel p-6 text-sm text-[#5c5c5c]">Use one of the topic queries above in the workspace to discover papers in this discipline.</div>'
+        '<div class="framed-panel p-6 text-sm text-[#5c5c5c]">Use one of the topic queries above in the workspace to gather papers in this discipline.</div>'
     )
     query_links = "".join(
-        f'<a href="/directory?q={_esc(q)}" class="btn-pill-secondary !h-8 !px-3.5 !text-xs">{_esc(q)}</a>'
+        f'<a href="/papers?q={urllib.parse.quote(q)}" class="btn-pill-secondary !h-8 !px-3.5 !text-xs">{_esc(q)}</a>'
         for q in cat.get("queries", [])
     )
 
     body = f"""
     <div class="space-y-4">
-      <div class="text-[13px] text-[#5c5c5c]"><a href="/directory" class="hover:underline">Directory</a> / <span>{_esc(cat['name'])}</span></div>
+      <div class="text-[13px] text-[#5c5c5c]"><a href="/topics" class="hover:underline">Topics</a> / <span>{_esc(cat['name'])}</span></div>
       <h1 class="font-display text-[40px] sm:text-[48px] font-medium text-[#141314] leading-[1.04]">{_esc(cat['name'])} Research Directory</h1>
       <p class="text-[16px] text-[#454545] max-w-[60ch]">{_esc(cat['tagline'])} · {int(cat.get('active_venue_count', 0)):,} active venues ({int(detail['total_q1_venues']):,} Q1).</p>
       <div class="flex flex-wrap items-center gap-2 pt-1">
@@ -879,6 +1275,7 @@ def render_category_page_html(slug: str, base_url: str) -> Optional[str]:
         description=f"Explore top Q1 journals and curated research papers in {cat['name']} on ReFlow.",
         canonical_url=canonical,
         body_html=body,
+        active_nav="topics",
         json_ld={"@context": "https://schema.org", "@type": "CollectionPage", "name": f"{cat['name']} Research Directory", "url": canonical},
     )
 
@@ -914,9 +1311,401 @@ def render_collection_page_html(slug: str, base_url: str) -> Optional[str]:
     return _render_directory_shell(
         title=f"{col['title']} — Curated Research Collection | ReFlow",
         description=col["description"],
+        canonical_url=f"{base}/collections/{col['slug']}",
+        body_html=body,
+        active_nav="collections",
+        json_ld={"@context": "https://schema.org", "@type": "CollectionPage", "name": col["title"], "url": f"{base}/collections/{col['slug']}"},
+    )
+
+
+def render_papers_directory_html(
+    base_url: str,
+    *,
+    query: str = "",
+    topic: str = "",
+    year_from: Optional[int] = None,
+    year_to: Optional[int] = None,
+    quartile: str = "",
+    core_rank: str = "",
+    open_access_only: bool = False,
+    work_type: str = "",
+    min_citations: Optional[int] = None,
+    scopus_active_only: bool = False,
+    sort_by: str = "citations",
+    page: int = 1,
+) -> str:
+    base = base_url.rstrip("/")
+    has_filters = any([
+        query.strip(), topic.strip(), year_from, year_to, quartile, core_rank,
+        open_access_only, work_type, min_citations, scopus_active_only, page > 1,
+    ])
+    search_res = search_public_papers(
+        query=query,
+        topic=topic,
+        year_from=year_from,
+        year_to=year_to,
+        quartile=quartile,
+        core_rank=core_rank,
+        open_access_only=open_access_only,
+        work_type=work_type,
+        min_citations=min_citations,
+        scopus_active_only=scopus_active_only,
+        sort_by=sort_by,
+        page=page,
+        per_page=10,
+    )
+    cards = "".join(_render_paper_card_html(p) for p in search_res["results"]) or (
+        '<div class="framed-panel p-8 text-center text-sm text-[#5c5c5c]">No papers matched these filters. Clear filters to browse verified curated papers.</div>'
+    )
+    catalog = get_directory_catalog()
+    topic_options = "".join(
+        f'<option value="{_esc(t["slug"])}"{" selected" if topic == t["slug"] else ""}>{_esc(t["name"])}</option>'
+        for t in (catalog.get("topics", []) + catalog["categories"])
+    )
+    body = f"""
+    <section class="space-y-4">
+      <span class="status-pill"><span class="dot"></span>Public Paper Directory · Free Discovery &amp; Vetting</span>
+      <h1 class="font-display text-[40px] sm:text-[52px] font-medium text-[#141314] leading-[1.03] tracking-[-0.03em]">
+        Verified research papers ready for your review workflow
+      </h1>
+      <p class="text-[16px] text-[#454545] max-w-[64ch]">
+        Search and filter public research records by discipline, publication year, SCImago quartile, CORE conference tier, Open Access, and Scopus index status — then extract methodologies or save directly into a personal research project.
+      </p>
+      <form action="/papers" method="get" class="framed-panel p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-[13px]">
+        <input type="text" name="q" value="{_esc(query)}" placeholder="Keyword, title, author, or DOI..." class="lg:col-span-2 rounded-lg px-3 py-2" />
+        <select name="topic" class="rounded-lg px-3 py-2">
+          <option value="">All disciplines &amp; topics</option>
+          {topic_options}
+        </select>
+        <select name="quartile" class="rounded-lg px-3 py-2">
+          <option value="">All quartiles</option>
+          {"".join(f'<option value="{q}"{" selected" if quartile == q else ""}>{q}</option>' for q in ("Q1", "Q2", "Q3", "Q4"))}
+        </select>
+        <select name="core_rank" class="rounded-lg px-3 py-2">
+          <option value="">All CORE ranks</option>
+          {"".join(f'<option value="{r}"{" selected" if core_rank == r else ""}>CORE {r}</option>' for r in ("A*", "A", "B", "C"))}
+        </select>
+        <div class="flex gap-2">
+          <button type="submit" class="btn-pill-primary flex-1 !h-9 !text-[12.5px]">Filter</button>
+          <a href="/papers" class="btn-pill-secondary !h-9 !px-3 !text-[12px]">Reset</a>
+        </div>
+        <div class="sm:col-span-2 lg:col-span-6 flex flex-wrap items-center gap-4 pt-1 text-[12.5px] text-[#5c5c5c]">
+          <label class="inline-flex items-center gap-1.5"><input type="checkbox" name="oa" value="true"{" checked" if open_access_only else ""} /> Open Access only</label>
+          <label class="inline-flex items-center gap-1.5"><input type="checkbox" name="scopus_active" value="true"{" checked" if scopus_active_only else ""} /> Scopus active venue</label>
+          <label class="inline-flex items-center gap-1.5">From year <input type="number" name="year_from" value="{_esc(year_from or '')}" placeholder="2017" class="w-20 rounded px-2 py-1 text-xs" /></label>
+          <label class="inline-flex items-center gap-1.5">Min citations <input type="number" name="min_citations" value="{_esc(min_citations or '')}" placeholder="10" class="w-20 rounded px-2 py-1 text-xs" /></label>
+          <select name="sort_by" class="rounded px-2 py-1 text-xs">
+            <option value="citations"{" selected" if sort_by == "citations" else ""}>Sort: Citations</option>
+            <option value="year"{" selected" if sort_by == "year" else ""}>Sort: Newest</option>
+            <option value="score"{" selected" if sort_by == "score" else ""}>Sort: Bibliometric Score</option>
+          </select>
+        </div>
+      </form>
+    </section>
+
+    <section class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-[13px] text-[#5c5c5c]">
+        <span>Showing {len(search_res['results'])} of {search_res['total']} verified records</span>
+        <a href="/?tab=table" class="font-medium text-[#141314] hover:underline">Open Literature Review Matrix →</a>
+      </div>
+      <div class="space-y-4">{cards}</div>
+      <div class="flex items-center justify-between pt-4 border-t border-[#e8e8ea] text-xs">
+        <span>Page {search_res['page']}</span>
+        <div class="flex gap-2">
+          {f'<a href="/papers?q={urllib.parse.quote(query)}&page={page-1}" class="btn-pill-secondary !h-8 !px-3.5">Previous</a>' if page > 1 else ''}
+          {f'<a href="/papers?q={urllib.parse.quote(query)}&page={page+1}" class="btn-pill-secondary !h-8 !px-3.5">Next</a>' if search_res['has_more'] else ''}
+        </div>
+      </div>
+    </section>
+    """
+    return _render_directory_shell(
+        title="Research Paper Directory — Verified Papers & Venue Metrics | ReFlow",
+        description="Search and filter verified research papers by discipline, year, SCImago quartile, CORE rank, Open Access, and Scopus index status.",
+        canonical_url=f"{base}/papers",
+        body_html=body,
+        active_nav="discover",
+        robots="noindex, follow" if has_filters else "index, follow",
+        json_ld={"@context": "https://schema.org", "@type": "CollectionPage", "name": "ReFlow Research Paper Directory", "url": f"{base}/papers"},
+    )
+
+
+def render_topics_index_html(base_url: str) -> str:
+    catalog = get_directory_catalog()
+    base = base_url.rstrip("/")
+    topic_cards = "".join(
+        f"""
+        <a href="/topics/{_esc(t['slug'])}" class="framed-panel p-5 hover:border-[#ccccd2] transition flex flex-col justify-between gap-3">
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="font-display text-[17px] font-medium text-[#141314]">{_esc(t['name'])}</h2>
+              <span class="neutral-pill tabular-nums">{int(t['active_venue_count']):,} venues</span>
+            </div>
+            <p class="text-[13px] text-[#5c5c5c] leading-relaxed">{_esc(t['tagline'])}</p>
+          </div>
+          <span class="text-[12.5px] font-medium text-[#141314]">Explore topic &amp; Q1 venues →</span>
+        </a>"""
+        for t in (catalog.get("topics", []) + catalog["categories"])
+    )
+    body = f"""
+    <section class="space-y-4">
+      <span class="status-pill"><span class="dot"></span>Research Topics &amp; Disciplines</span>
+      <h1 class="font-display text-[40px] sm:text-[52px] font-medium text-[#141314] leading-[1.03] tracking-[-0.03em]">
+        Browse topics &amp; academic disciplines
+      </h1>
+      <p class="text-[16px] text-[#454545] max-w-[60ch]">Explore high-impact journals, curated papers, and starter review workflows organized by discipline.</p>
+    </section>
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">{topic_cards}</section>
+    """
+    return _render_directory_shell(
+        title="Research Topics & Disciplines | ReFlow Directory",
+        description="Browse academic topics, top Q1 journals, and curated paper collections on ReFlow.",
+        canonical_url=f"{base}/topics",
+        body_html=body,
+        active_nav="topics",
+        json_ld={"@context": "https://schema.org", "@type": "CollectionPage", "name": "ReFlow Research Topics", "url": f"{base}/topics"},
+    )
+
+
+def render_journals_directory_html(
+    base_url: str,
+    *,
+    query: str = "",
+    quartile: str = "",
+    area: str = "",
+    open_access_only: bool = False,
+    page: int = 1,
+) -> str:
+    base = base_url.rstrip("/")
+    has_filters = any([query.strip(), quartile, area, open_access_only, page > 1])
+    data = get_journals_directory(
+        query=query,
+        quartile=quartile,
+        area=area,
+        open_access_only=open_access_only,
+        page=page,
+        per_page=24,
+    )
+    rows = "".join(
+        f"""
+        <tr class="hover:bg-[#fafafb]">
+          <td class="py-3 px-4 tabular-nums font-medium text-[#5c5c5c]">#{v['rank']:,}</td>
+          <td class="py-3 px-4 font-medium text-[#141314]">
+            <a href="/journals/{_esc(v['slug'])}" class="hover:text-[#1e40af] hover:underline">{_esc(v['title'])}</a>
+            <div class="text-[11.5px] font-normal text-[#5c5c5c]">{_esc(v.get('publisher') or 'Unknown publisher')}{f" · {_esc(v['country'])}" if v.get('country') else ""}</div>
+          </td>
+          <td class="py-3 px-4">{_venue_tier_badge(v)}</td>
+          <td class="py-3 px-4 text-right tabular-nums">{v.get('sjr') if v.get('sjr') is not None else '—'}</td>
+          <td class="py-3 px-4 text-right tabular-nums">{v.get('h_index') if v.get('h_index') is not None else '—'}</td>
+          <td class="py-3 px-4 text-right tabular-nums">{_esc(format_percentile(v.get('percentile'), short=True) or '—')}</td>
+        </tr>"""
+        for v in data["journals"]
+    ) or '<tr><td colspan="6" class="p-8 text-center text-sm text-[#5c5c5c]">No journals matched those criteria.</td></tr>'
+
+    body = f"""
+    <section class="space-y-4">
+      <span class="status-pill"><span class="dot"></span>SCImago &amp; Scopus Journal Directory</span>
+      <h1 class="font-display text-[40px] sm:text-[52px] font-medium text-[#141314] leading-[1.03] tracking-[-0.03em]">
+        Journal profiles &amp; credibility directory
+      </h1>
+      <p class="text-[16px] text-[#454545] max-w-[60ch]">Verify active Scopus coverage, SCImago quartiles, H-index, and percentile standing across 32,000+ academic journals.</p>
+      <form action="/journals" method="get" class="framed-panel p-4 flex flex-wrap items-center gap-2.5 text-[13px]">
+        <input type="text" name="q" value="{_esc(query)}" placeholder="Journal title or ISSN..." class="flex-1 min-w-[220px] rounded-lg px-3 py-2" />
+        <select name="quartile" class="rounded-lg px-3 py-2">
+          <option value="">All quartiles</option>
+          {"".join(f'<option value="{q}"{" selected" if quartile == q else ""}>{q}</option>' for q in ("Q1", "Q2", "Q3", "Q4"))}
+        </select>
+        <label class="inline-flex items-center gap-1.5 text-xs text-[#5c5c5c]"><input type="checkbox" name="oa" value="true"{" checked" if open_access_only else ""} /> Open Access</label>
+        <button type="submit" class="btn-pill-primary !h-9 !px-5 !text-[12.5px]">Filter Journals</button>
+      </form>
+    </section>
+
+    <section class="framed-panel overflow-x-auto">
+      <table class="w-full text-left text-[13px] border-collapse">
+        <thead class="bg-[#fafafb] border-b border-[#e8e8ea] text-[#5c5c5c] text-[12px]">
+          <tr><th class="py-2.5 px-4">Rank</th><th class="py-2.5 px-4">Journal</th><th class="py-2.5 px-4">Quartile</th><th class="py-2.5 px-4 text-right">SJR</th><th class="py-2.5 px-4 text-right">H-Index</th><th class="py-2.5 px-4 text-right">Percentile</th></tr>
+        </thead>
+        <tbody class="divide-y divide-[#ececef]">{rows}</tbody>
+      </table>
+      <div class="framed-foot text-xs">
+        <span>Showing {len(data['journals'])} of {data['total']:,} active journals</span>
+        <div class="flex gap-2">
+          {f'<a href="/journals?page={page-1}&q={urllib.parse.quote(query)}&quartile={_esc(quartile)}" class="btn-pill-secondary !h-7 !px-3">Previous</a>' if page > 1 else ''}
+          {f'<a href="/journals?page={page+1}&q={urllib.parse.quote(query)}&quartile={_esc(quartile)}" class="btn-pill-secondary !h-7 !px-3">Next</a>' if data['has_more'] else ''}
+        </div>
+      </div>
+    </section>
+    """
+    return _render_directory_shell(
+        title="Journal Directory — SCImago Quartiles & Scopus Profiles | ReFlow",
+        description="Browse 32,000+ academic journals with SCImago quartiles, SJR scores, H-index, and Scopus active coverage status.",
+        canonical_url=f"{base}/journals",
+        body_html=body,
+        active_nav="journals",
+        robots="noindex, follow" if has_filters else "index, follow",
+        json_ld={"@context": "https://schema.org", "@type": "CollectionPage", "name": "ReFlow Journal Directory", "url": f"{base}/journals"},
+    )
+
+
+def render_journal_profile_html(slug: str, base_url: str) -> Optional[str]:
+    detail = get_journal_profile_by_slug(slug)
+    if not detail:
+        return None
+    j = detail["journal"]
+    base = base_url.rstrip("/")
+    canonical = f"{base}/journals/{j['slug']}"
+    pct_label = format_percentile(j.get("percentile")) or "—"
+    cats_html = "".join(
+        f"""<span class="neutral-pill">{_esc(c['name'])}{f" ({_esc(c['quartile'])})" if c.get('quartile') else ''}</span>"""
+        for c in (j.get("categories") or [])
+    )
+    paper_cards = "".join(_render_paper_card_html(p) for p in detail["papers"]) or (
+        f'<div class="framed-panel p-6 text-sm text-[#5c5c5c]">Search articles in <strong>{_esc(j["title"])}</strong> inside the <a href="/?tab=discover&q={urllib.parse.quote(j["title"])}" class="underline">ReFlow workspace</a>.</div>'
+    )
+    body = f"""
+    <div class="space-y-4">
+      <div class="text-[13px] text-[#5c5c5c]"><a href="/journals" class="hover:underline">Journals</a> / <span>{_esc(j['title'])}</span></div>
+      <div class="flex flex-wrap items-center gap-2">
+        {_venue_tier_badge(j)}
+        <span class="neutral-pill">Rank #{j.get('rank') or '—'} · {_esc(pct_label)}</span>
+        {'<span class="status-pill"><span class="dot"></span>Scopus Active</span>' if j.get('is_active_in_scopus') else '<span class="neutral-pill">Check coverage</span>'}
+        {'<span class="status-pill"><span class="dot"></span>Open Access</span>' if j.get('open_access') else ''}
+      </div>
+      <h1 class="font-display text-[36px] sm:text-[46px] font-medium text-[#141314] leading-[1.08]">{_esc(j['title'])}</h1>
+      <p class="text-[15px] text-[#454545]">{_esc(j.get('publisher') or 'Independent publisher')}{f" · {_esc(j['country'])}" if j.get('country') else ""}{f" · ISSN {_esc(j['issn'])}" if j.get('issn') else ""}</p>
+    </div>
+
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 tabular-nums">
+      <div class="framed-panel p-4"><div class="text-xs text-[#5c5c5c]">SJR Score</div><div class="font-display text-2xl font-medium mt-1">{j.get('sjr') if j.get('sjr') is not None else '—'}</div></div>
+      <div class="framed-panel p-4"><div class="text-xs text-[#5c5c5c]">H-Index</div><div class="font-display text-2xl font-medium mt-1">{j.get('h_index') if j.get('h_index') is not None else '—'}</div></div>
+      <div class="framed-panel p-4"><div class="text-xs text-[#5c5c5c]">Cites / Doc (2y)</div><div class="font-display text-2xl font-medium mt-1">{j.get('citations_doc_2years') if j.get('citations_doc_2years') is not None else '—'}</div></div>
+      <div class="framed-panel p-4"><div class="text-xs text-[#5c5c5c]">Coverage</div><div class="font-display text-base font-medium mt-1">{_esc(j.get('coverage') or 'Current')}</div></div>
+    </div>
+
+    {f'<section class="space-y-3"><h2 class="font-display text-[20px] font-medium text-[#141314]">Subject Categories</h2><div class="flex flex-wrap gap-2">{cats_html}</div></section>' if cats_html else ''}
+
+    <section class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="font-display text-[22px] font-medium text-[#141314]">Papers from this journal</h2>
+        <a href="/?tab=discover&q={urllib.parse.quote(j['title'])}" class="btn-pill-primary !h-8 !px-4 !text-xs">Evaluate papers from {_esc(j['title'])} →</a>
+      </div>
+      <div class="space-y-4">{paper_cards}</div>
+    </section>
+    """
+    return _render_directory_shell(
+        title=f"{j['title']} — SCImago Quartile, SJR & Scopus Profile | ReFlow",
+        description=f"Bibliometric profile for {j['title']}: quartile {j.get('best_quartile')}, SJR {j.get('sjr')}, H-index {j.get('h_index')}, and coverage status.",
         canonical_url=canonical,
         body_html=body,
-        json_ld={"@context": "https://schema.org", "@type": "CollectionPage", "name": col["title"], "url": canonical},
+        active_nav="journals",
+        json_ld={
+            "@context": "https://schema.org",
+            "@type": "Periodical",
+            "name": j["title"],
+            "issn": j.get("issn") or "",
+            "publisher": {"@type": "Organization", "name": j.get("publisher") or ""},
+            "url": canonical,
+        },
+    )
+
+
+def render_conferences_directory_html(
+    base_url: str,
+    *,
+    query: str = "",
+    rank: str = "",
+    page: int = 1,
+) -> str:
+    base = base_url.rstrip("/")
+    has_filters = any([query.strip(), rank, page > 1])
+    data = get_conferences_directory(query=query, rank=rank, page=page, per_page=25)
+    rows = "".join(
+        f"""
+        <tr class="hover:bg-[#fafafb]">
+          <td class="py-3 px-4 font-medium text-[#141314]">{_esc(c['title'])}</td>
+          <td class="py-3 px-4 text-[#5c5c5c]">{_esc(c.get('acronym') or '—')}</td>
+          <td class="py-3 px-4">{_venue_tier_badge({'core_rank': c['rank']})}</td>
+          <td class="py-3 px-4 text-[#5c5c5c]">{_esc(c.get('for_code') or '—')}</td>
+          <td class="py-3 px-4 text-right"><a href="/?tab=discover&q={urllib.parse.quote(c.get('acronym') or c['title'])}" class="text-xs font-medium text-[#1e40af] hover:underline">Gather papers →</a></td>
+        </tr>"""
+        for c in data["conferences"]
+    ) or '<tr><td colspan="5" class="p-8 text-center text-sm text-[#5c5c5c]">No conferences matched those criteria.</td></tr>'
+
+    body = f"""
+    <section class="space-y-4">
+      <span class="status-pill"><span class="dot"></span>CORE 2026 Conference Directory</span>
+      <h1 class="font-display text-[40px] sm:text-[52px] font-medium text-[#141314] leading-[1.03] tracking-[-0.03em]">
+        Ranked academic conferences
+      </h1>
+      <p class="text-[16px] text-[#454545] max-w-[60ch]">Browse 987 CORE 2026 computer science and engineering conference tiers (A*, A, B, C) and launch paper discovery per venue.</p>
+      <form action="/conferences" method="get" class="framed-panel p-4 flex flex-wrap items-center gap-2.5 text-[13px]">
+        <input type="text" name="q" value="{_esc(query)}" placeholder="Conference name, acronym (NeurIPS, ICML), or FoR..." class="flex-1 min-w-[220px] rounded-lg px-3 py-2" />
+        <select name="rank" class="rounded-lg px-3 py-2">
+          <option value="">All CORE ranks</option>
+          {"".join(f'<option value="{r}"{" selected" if rank == r else ""}>CORE {r}</option>' for r in ("A*", "A", "B", "C"))}
+        </select>
+        <button type="submit" class="btn-pill-primary !h-9 !px-5 !text-[12.5px]">Filter Conferences</button>
+      </form>
+    </section>
+
+    <section class="framed-panel overflow-x-auto">
+      <table class="w-full text-left text-[13px] border-collapse">
+        <thead class="bg-[#fafafb] border-b border-[#e8e8ea] text-[#5c5c5c] text-[12px]">
+          <tr><th class="py-2.5 px-4">Conference Title</th><th class="py-2.5 px-4">Acronym</th><th class="py-2.5 px-4">CORE Rank</th><th class="py-2.5 px-4">FoR</th><th class="py-2.5 px-4 text-right">Workflow</th></tr>
+        </thead>
+        <tbody class="divide-y divide-[#ececef]">{rows}</tbody>
+      </table>
+      <div class="framed-foot text-xs">
+        <span>Showing {len(data['conferences'])} of {data['total']:,} ranked conferences</span>
+        <div class="flex gap-2">
+          {f'<a href="/conferences?page={page-1}&q={urllib.parse.quote(query)}&rank={_esc(rank)}" class="btn-pill-secondary !h-7 !px-3">Previous</a>' if page > 1 else ''}
+          {f'<a href="/conferences?page={page+1}&q={urllib.parse.quote(query)}&rank={_esc(rank)}" class="btn-pill-secondary !h-7 !px-3">Next</a>' if data['has_more'] else ''}
+        </div>
+      </div>
+    </section>
+    """
+    return _render_directory_shell(
+        title="Conference Directory — CORE 2026 A*/A/B/C Rankings | ReFlow",
+        description="Browse 987 CORE 2026 ranked academic conferences by tier, acronym, and Field of Research.",
+        canonical_url=f"{base}/conferences",
+        body_html=body,
+        active_nav="conferences",
+        robots="noindex, follow" if has_filters else "index, follow",
+        json_ld={"@context": "https://schema.org", "@type": "CollectionPage", "name": "ReFlow CORE Conference Directory", "url": f"{base}/conferences"},
+    )
+
+
+def render_collections_index_html(base_url: str) -> str:
+    catalog = get_directory_catalog()
+    base = base_url.rstrip("/")
+    col_cards = "".join(
+        f"""
+        <a href="/collections/{_esc(col['slug'])}" class="framed-panel p-6 hover:border-[#ccccd2] transition flex flex-col justify-between gap-4">
+          <div class="space-y-2">
+            <span class="status-pill"><span class="dot"></span>{col['paper_count']} curated papers</span>
+            <h2 class="font-display text-[20px] font-medium text-[#141314] leading-snug">{_esc(col['title'])}</h2>
+            <p class="text-[13.5px] text-[#454545] leading-relaxed">{_esc(col['description'])}</p>
+          </div>
+          <span class="text-[13px] font-medium text-[#141314]">Open collection →</span>
+        </a>"""
+        for col in catalog["collections"]
+    )
+    body = f"""
+    <section class="space-y-4">
+      <span class="status-pill"><span class="dot"></span>Curated Research Collections</span>
+      <h1 class="font-display text-[40px] sm:text-[52px] font-medium text-[#141314] leading-[1.03] tracking-[-0.03em]">
+        Curated literature collections
+      </h1>
+      <p class="text-[16px] text-[#454545] max-w-[60ch]">Verified reading lists across active research domains — ready to import into your ReFlow Literature Review matrix.</p>
+    </section>
+    <section class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">{col_cards}</section>
+    """
+    return _render_directory_shell(
+        title="Curated Research Collections | ReFlow Directory",
+        description="Curated collections of high-impact papers ready to extract and organize into a structured literature review.",
+        canonical_url=f"{base}/collections",
+        body_html=body,
+        active_nav="collections",
+        json_ld={"@context": "https://schema.org", "@type": "CollectionPage", "name": "ReFlow Curated Collections", "url": f"{base}/collections"},
     )
 
 
@@ -925,25 +1714,43 @@ def render_paper_detail_html(base_url: str, slug: Optional[str] = None, doi: Opt
     if not detail:
         return None
     p = detail["paper"]
+    related = detail.get("related_papers") or []
     base = base_url.rstrip("/")
     canonical = (
-        f"{base}/directory/paper/{p['slug']}"
+        f"{base}/papers/{p['slug']}"
         if p.get("slug")
-        else f"{base}/directory/paper?doi={p.get('doi', '')}"
+        else f"{base}/directory/paper?doi={urllib.parse.quote(str(p.get('doi') or ''))}"
     )
     eval_href = f"/?tab=evaluator&doi={_esc(p.get('doi', ''))}" if p.get("doi") else "/?tab=evaluator"
+    journal_href = f"/journals/{_esc(p['journal_slug'])}" if p.get("journal_slug") else ""
+    cat_href = f"/topics/{_esc(p['category_slug'])}" if p.get("category_slug") else ""
+    cites = p.get("cited_by_count")
+    bib_score = p.get("bibliometric_score")
+    orig_link = p.get("landing_url") or (f"https://doi.org/{p['doi']}" if p.get("doi") else "")
+    related_html = "".join(
+        f"""
+        <a href="/papers/{_esc(rp['slug'])}" class="framed-panel p-4 hover:border-[#ccccd2] transition block space-y-1">
+          <div class="text-[13.5px] font-medium text-[#141314] leading-snug">{_esc(rp['title'])}</div>
+          <div class="text-[11.5px] text-[#5c5c5c]">{_esc(rp['journal'])} · {_esc(rp.get('year') or '')}</div>
+        </a>"""
+        for rp in related
+    )
 
     body = f"""
     <div class="space-y-4">
       <div class="text-[13px] text-[#5c5c5c]">
-        <a href="/directory" class="hover:underline">Directory</a>
-        {f' / <a href="/directory/collection/{_esc(p["collection_slug"])}" class="hover:underline">Collection</a>' if p.get("collection_slug") else ""}
-        / <span>Paper Metadata</span>
+        <a href="/papers" class="hover:underline">Papers</a>
+        {f' / <a href="{cat_href}" class="hover:underline">Topic</a>' if cat_href else ""}
+        {f' / <a href="/collections/{_esc(p["collection_slug"])}" class="hover:underline">Collection</a>' if p.get("collection_slug") else ""}
+        / <span>Paper Record</span>
       </div>
       <div class="flex flex-wrap items-center gap-2">
         {_venue_tier_badge(p)}
+        {f'<span class="neutral-pill">Score {bib_score}/100</span>' if bib_score is not None else ""}
         {f'<span class="neutral-pill">SJR {p["sjr"]}</span>' if p.get("sjr") is not None else ""}
         {f'<span class="neutral-pill">H-index {p["h_index"]}</span>' if p.get("h_index") is not None else ""}
+        {f'<span class="neutral-pill tabular-nums">{int(cites):,} citations</span>' if cites is not None else ""}
+        {'<span class="status-pill"><span class="dot"></span>Open Access</span>' if p.get("is_oa") else '<span class="neutral-pill">Publisher / Subscription</span>'}
         {'<span class="status-pill"><span class="dot"></span>Scopus Active</span>' if p.get("scopus_active") else ""}
       </div>
       <h1 class="font-display text-[32px] sm:text-[42px] font-medium text-[#141314] leading-[1.1]">{_esc(p['title'])}</h1>
@@ -951,43 +1758,55 @@ def render_paper_detail_html(base_url: str, slug: Optional[str] = None, doi: Opt
     </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-[1.35fr_0.65fr] gap-6 items-start">
-      <div class="framed-panel p-6 space-y-5">
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px] bg-[#f4f3f4] rounded-xl p-4">
-          <div><span class="text-[#5c5c5c]">Publication venue</span><div class="font-medium text-[#141314] mt-0.5">{_esc(p['journal'])}</div></div>
-          <div><span class="text-[#5c5c5c]">Year</span><div class="font-medium text-[#141314] mt-0.5 tabular-nums">{_esc(p.get('year') or '—')}</div></div>
-          <div><span class="text-[#5c5c5c]">Topic</span><div class="text-[#141314] mt-0.5">{_esc(p.get('topic') or 'General')}</div></div>
-          <div><span class="text-[#5c5c5c]">DOI</span><div class="mt-0.5">{f'<a href="https://doi.org/{_esc(p["doi"])}" target="_blank" rel="noopener noreferrer" class="text-[#1e40af] hover:underline">{_esc(p["doi"])}</a>' if p.get("doi") else '—'}</div></div>
+      <div class="space-y-6">
+        <div class="framed-panel p-6 space-y-5">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px] bg-[#f4f3f4] rounded-xl p-4">
+            <div><span class="text-[#5c5c5c]">Publication venue</span><div class="font-medium text-[#141314] mt-0.5">{f'<a href="{journal_href}" class="text-[#1e40af] hover:underline">{_esc(p["journal"])}</a>' if journal_href else _esc(p['journal'])}</div></div>
+            <div><span class="text-[#5c5c5c]">Year &amp; type</span><div class="font-medium text-[#141314] mt-0.5 tabular-nums">{_esc(p.get('year') or '—')} · {_esc(p.get('work_type') or 'article')}</div></div>
+            <div><span class="text-[#5c5c5c]">Topic / Category</span><div class="text-[#141314] mt-0.5">{f'<a href="{cat_href}" class="text-[#1e40af] hover:underline">{_esc(p.get("topic") or "Research")}</a>' if cat_href else _esc(p.get('topic') or 'General')}</div></div>
+            <div><span class="text-[#5c5c5c]">DOI &amp; original publication</span><div class="mt-0.5">{f'<a href="{_esc(orig_link)}" target="_blank" rel="noopener noreferrer" class="text-[#1e40af] hover:underline">{_esc(p.get("doi") or "Publisher link")}</a>' if orig_link else '—'}</div></div>
+          </div>
+          <div class="space-y-2">
+            <h2 class="font-display text-[18px] font-medium text-[#141314]">Public Abstract / Original Summary</h2>
+            <p class="text-[14.5px] text-[#454545] leading-relaxed">{_esc(p.get('summary') or 'Public abstract not provided by registry.')}</p>
+            <p class="text-[11.5px] text-[#5c5c5c] pt-1">Bibliometric indicators reflect venue standing and citation metadata, not methodological quality.</p>
+          </div>
         </div>
-        <div class="space-y-2">
-          <h2 class="font-display text-[18px] font-medium text-[#141314]">Public Abstract / Summary</h2>
-          <p class="text-[14.5px] text-[#454545] leading-relaxed">{_esc(p.get('summary') or 'Public abstract not provided by registry.')}</p>
-        </div>
+
+        {f'<section class="space-y-3"><h2 class="font-display text-[20px] font-medium text-[#141314]">Related Research Papers</h2><div class="grid grid-cols-1 sm:grid-cols-2 gap-3">{related_html}</div></section>' if related_html else ''}
       </div>
 
       <aside class="inset-stage space-y-4">
-        <h2 class="font-display text-[19px] font-medium text-[#141314]">Analyze in Private Workspace</h2>
+        <h2 class="font-display text-[19px] font-medium text-[#141314]">Continue in Your Private Workspace</h2>
         <p class="text-[13px] text-[#5c5c5c] leading-relaxed">
-          Convert this public record into a structured entry in your personal research project with separated Methodology, Results, Limitations, and Relevance.
+          Move this verified record directly into your private ReFlow research workflow with your context preserved.
         </p>
         <ul class="space-y-2 text-[12.5px] text-[#454545]">
-          <li>• Automated methodology &amp; limitation extraction</li>
-          <li>• Source passage &amp; section provenance</li>
-          <li>• Side-by-side paper comparison matrix</li>
-          <li>• CSV, Excel &amp; Markdown export</li>
+          <li>• Automated methodology, dataset &amp; limitation extraction</li>
+          <li>• Passage-level evidence &amp; section provenance</li>
+          <li>• Project organization &amp; DOI deduplication</li>
+          <li>• Side-by-side paper comparison &amp; gap analysis</li>
+          <li>• 9-column CSV, Excel &amp; Markdown matrix export</li>
         </ul>
-        <a href="{eval_href}" class="btn-pill-primary w-full !h-10 !text-[13px]">Extract &amp; Save to Workspace →</a>
+        <div class="space-y-2 pt-1">
+          <a href="{eval_href}" class="btn-pill-primary w-full !h-10 !text-[13px]">Extract Methodology &amp; Save →</a>
+          <a href="/?tab=projects" class="btn-pill-secondary w-full !h-9 !text-[12.5px]">Create Research Project</a>
+          <a href="/?tab=table" class="btn-pill-secondary w-full !h-9 !text-[12.5px]">Build Literature Review</a>
+        </div>
       </aside>
     </div>
     """
     return _render_directory_shell(
-        title=f"{p['title']} — Public Paper Metadata | ReFlow",
+        title=f"{p['title']} — Research Paper & Venue Metrics | ReFlow",
         description=(p.get("summary") or p["title"])[:160],
         canonical_url=canonical,
         body_html=body,
+        active_nav="discover",
         json_ld={
             "@context": "https://schema.org",
             "@type": "ScholarlyArticle",
             "headline": p["title"],
+            "author": p["author"],
             "datePublished": p.get("year") or "",
             "isPartOf": {"@type": "Periodical", "name": p["journal"]},
             "identifier": p.get("doi") or "",
@@ -998,13 +1817,27 @@ def render_paper_detail_html(base_url: str, slug: Optional[str] = None, doi: Opt
 
 def render_sitemap_xml(base_url: str) -> str:
     base = base_url.rstrip("/")
-    urls = [f"{base}/", f"{base}/landing.html", f"{base}/directory"]
+    catalog = get_directory_catalog()
+    urls = [
+        f"{base}/landing.html",
+        f"{base}/papers",
+        f"{base}/topics",
+        f"{base}/journals",
+        f"{base}/conferences",
+        f"{base}/collections",
+    ]
+    for topic in catalog.get("topics", []):
+        urls.append(f"{base}/topics/{topic['slug']}")
     for cat in RESEARCH_CATEGORIES:
-        urls.append(f"{base}/directory/category/{cat['slug']}")
+        urls.append(f"{base}/topics/{cat['slug']}")
     for col in CURATED_COLLECTIONS:
-        urls.append(f"{base}/directory/collection/{col['slug']}")
+        urls.append(f"{base}/collections/{col['slug']}")
     for p in CURATED_PAPERS:
-        urls.append(f"{base}/directory/paper/{p['slug']}")
+        urls.append(f"{base}/papers/{p['slug']}")
+    # Include top curated journals in sitemap without flooding with 32k thin pages
+    top_journals = get_journals_directory(quartile="Q1", page=1, per_page=30).get("journals", [])
+    for j in top_journals:
+        urls.append(f"{base}/journals/{j['slug']}")
 
     entries = "\n".join(f"  <url><loc>{_esc(u)}</loc></url>" for u in urls)
     return f"""<?xml version="1.0" encoding="UTF-8"?>

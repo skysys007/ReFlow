@@ -39,11 +39,12 @@
       </a>
 
       <nav class="header-nav" aria-label="Primary">
-        <a href="/directory">Directory</a>
-        <a href="#features">Features</a>
-        <a href="#process">Workflow</a>
+        <a href="/papers">Discover</a>
+        <a href="/topics">Topics</a>
+        <a href="/journals">Journals</a>
+        <a href="/conferences">Conferences</a>
+        <a href="/collections">Collections</a>
         <a href="#pricing">Pricing</a>
-        <a href="#faq">FAQ</a>
       </nav>
 
       <div class="header-actions">
@@ -52,8 +53,8 @@
             <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
           </svg>
         </button>
-        <a href="/" class="btn btn-ghost btn-sm">Open app</a>
-        <a href="/" class="btn btn-primary btn-sm">Launch ReFlow</a>
+        <a href="/?action=signin" class="btn btn-ghost btn-sm">Sign in</a>
+        <a href="/" class="btn btn-primary btn-sm">Start Workflow</a>
       </div>
 
       <button type="button" class="menu-btn" id="menu-toggle" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Toggle navigation menu">
@@ -67,16 +68,17 @@
 
     <div class="mobile-drawer" id="mobile-drawer">
       <nav aria-label="Mobile">
-        <a href="/directory">Directory</a>
-        <a href="#features">Features</a>
-        <a href="#process">Workflow</a>
+        <a href="/papers">Discover</a>
+        <a href="/topics">Topics</a>
+        <a href="/journals">Journals</a>
+        <a href="/conferences">Conferences</a>
+        <a href="/collections">Collections</a>
         <a href="#pricing">Pricing</a>
-        <a href="#faq">FAQ</a>
       </nav>
       <div class="drawer-actions">
         <button type="button" id="landing-mobile-theme-toggle" class="btn btn-secondary">Switch theme</button>
-        <a href="/" class="btn btn-primary">Launch ReFlow</a>
-        <a href="/" class="btn btn-secondary">Open app</a>
+        <a href="/" class="btn btn-primary">Start Workflow</a>
+        <a href="/?action=signin" class="btn btn-secondary">Sign in</a>
       </div>
     </div>
   </header>
@@ -93,7 +95,7 @@
 
           <div class="hero-actions">
             <a href="/" class="btn btn-primary">Start Your Workflow</a>
-            <a href="/directory" class="btn btn-secondary">Browse Research Directory</a>
+            <a href="/papers" class="btn btn-secondary">Explore Research Directory</a>
           </div>
 
           <div class="trust-row">
@@ -566,66 +568,66 @@
     <section class="band" id="pricing">
       <div class="container">
         <div class="section-head-center">
-          <h2>Plans that fit your research</h2>
-          <p>Start locally for free, or add collaborative review sync and institutional governance when your lab grows.</p>
+          <h2>Plans built for every stage of research</h2>
+          <p>Start free with full public directory access and a personal workspace, then unlock automated synthesis tools as your literature review grows.</p>
         </div>
 
         <div class="pricing-grid">
           <div class="plan-card">
             <div class="plan-top">
-              <span class="plan-name">Open</span>
+              <span class="plan-name">Free</span>
             </div>
             <div class="plan-price tabular">
-              <span class="price-amt">$0</span>
-              <span class="price-per">/ forever</span>
+              <span class="price-amt">₹0</span>
+              <span class="price-per">/ month</span>
             </div>
-            <p class="plan-desc">Everything included in the local ReFlow application with no API keys required.</p>
-            <a href="/" class="btn btn-secondary">Launch Open</a>
+            <p class="plan-desc">Public research directory access and a starter private workspace for initial screening.</p>
+            <a href="/?action=signin" class="btn btn-secondary">Start Free</a>
             <ul class="plan-features">
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>75,539 local SCImago &amp; Scopus records</li>
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>OpenAlex, Crossref &amp; arXiv discovery</li>
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>CORE 2026 conference tier lookup</li>
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>CSV, Excel &amp; Markdown exports</li>
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Optional personal Gemini &amp; Elsevier keys</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Unlimited public directory &amp; venue discovery</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Up to 3 personal research projects</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Up to 25 saved papers in your workspace</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>10 automated extractions / month</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Basic SCImago &amp; CORE credibility checks</li>
             </ul>
           </div>
 
           <div class="plan-card recommended">
             <div class="plan-top">
-              <span class="plan-name">Lab</span>
-              <span class="status-pill"><span class="dot"></span>Recommended</span>
+              <span class="plan-name">Student</span>
+              <span class="status-pill"><span class="dot"></span>Popular</span>
             </div>
             <div class="plan-price tabular">
-              <span class="price-amt">$14</span>
-              <span class="price-per">/ researcher</span>
+              <span class="price-amt">₹199</span>
+              <span class="price-per">/ month</span>
             </div>
-            <p class="plan-desc">For research groups running shared systematic reviews and multi-reviewer screening.</p>
-            <a href="/" class="btn btn-primary">Start Lab trial</a>
+            <p class="plan-desc">For thesis, capstone, and seminar reviews needing comparison and structured exports.</p>
+            <a href="/?tab=settings" class="btn btn-primary">Choose Student</a>
             <ul class="plan-features">
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Everything in Open</li>
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Shared Literature Review workspaces</li>
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Saved query cohorts &amp; citation alerts</li>
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Team CiteScore &amp; Gemini key profiles</li>
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Versioned export snapshots</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Everything in Free</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>15 research projects &amp; 200 saved papers</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>75 automated methodology &amp; results extractions / mo</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Side-by-side research paper comparison</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>CSV, Excel, Markdown &amp; citation exports + advanced filters</li>
             </ul>
           </div>
 
           <div class="plan-card">
             <div class="plan-top">
-              <span class="plan-name">Department</span>
+              <span class="plan-name">Researcher</span>
             </div>
             <div class="plan-price tabular">
-              <span class="price-amt">$32</span>
-              <span class="price-per">/ researcher</span>
+              <span class="price-amt">₹499</span>
+              <span class="price-per">/ month</span>
             </div>
-            <p class="plan-desc">For university libraries and departments requiring SSO and private ranking mirrors.</p>
-            <a href="/" class="btn btn-secondary">Contact team</a>
+            <p class="plan-desc">For doctoral labs and systematic reviewers synthesizing evidence across large corpora.</p>
+            <a href="/?tab=settings" class="btn btn-secondary">Choose Researcher</a>
             <ul class="plan-features">
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Everything in Lab</li>
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>SAML SSO &amp; role permissions</li>
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Private SCImago &amp; CORE mirror sync</li>
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Audit logs for review decisions</li>
-              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Annual invoice billing</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Everything in Student</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Unlimited research projects &amp; saved papers</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>400 extractions &amp; 150 deep analyses / month</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Evidence-supported research gap identification</li>
+              <li><svg class="check-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5" /></svg>Dataset &amp; sample-size analysis + priority processing</li>
             </ul>
           </div>
         </div>
@@ -753,13 +755,13 @@
         </div>
 
         <div class="footer-col">
-          <h4>Product</h4>
+          <h4>Public Directory</h4>
           <ul>
-            <li><a href="/directory">Research Directory</a></li>
-            <li><a href="/">Source Gathering</a></li>
-            <li><a href="/">Venue Verification</a></li>
-            <li><a href="/">Evidence Extraction</a></li>
-            <li><a href="/">Literature Matrix</a></li>
+            <li><a href="/papers">Discover Papers</a></li>
+            <li><a href="/topics">Research Topics</a></li>
+            <li><a href="/journals">Journal Directory</a></li>
+            <li><a href="/conferences">Conferences</a></li>
+            <li><a href="/collections">Curated Collections</a></li>
           </ul>
         </div>
 
