@@ -20,14 +20,20 @@ from .auth import (
 from .config import BASE_DIR, load_config, save_config
 from .database import (
     add_paper,
+    create_group,
     create_user,
+    delete_group,
     delete_paper,
     export_to_csv,
     export_to_excel,
     export_to_markdown,
+    get_group,
+    get_group_counts,
+    get_groups,
     get_paper,
     get_papers,
     get_user_by_email,
+    update_group,
     update_paper,
 )
 
@@ -67,6 +73,7 @@ class PaperCreateRequest(BaseModel):
     journal: str
     year: str
     doi: Optional[str] = ""
+    group_id: Optional[int] = None
     methodology: Optional[str] = ""
     result: Optional[str] = ""
     limitations: Optional[str] = ""
@@ -82,6 +89,7 @@ class PaperCreateRequest(BaseModel):
 
 
 class PaperUpdateRequest(BaseModel):
+    group_id: Optional[int] = None
     title: Optional[str] = None
     author: Optional[str] = None
     journal: Optional[str] = None
@@ -91,6 +99,16 @@ class PaperUpdateRequest(BaseModel):
     result: Optional[str] = None
     limitations: Optional[str] = None
     relevance: Optional[str] = None
+
+
+class GroupCreateRequest(BaseModel):
+    name: str
+    description: Optional[str] = ""
+
+
+class GroupUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
 
 
 class ExtractFromSearchRequest(BaseModel):
@@ -185,6 +203,48 @@ def _matches_quartile_filter(paper_eval: dict, quartile_filter: str) -> bool:
     return True
 
 
+def _compute_search_summary(items: list[dict]) -> dict:
+    summary = {
+        "count": len(items),
+        "q1": 0,
+        "q2": 0,
+        "q3": 0,
+        "q4": 0,
+        "unranked": 0,
+        "core_ranked": 0,
+        "scopus_active": 0,
+        "open_access": 0,
+        "preprints": 0,
+        "retracted": 0,
+    }
+    for item in items:
+        paper_clean = item.get("paper") or {}
+        quality = item.get("quality") or {}
+        best_q = (quality.get("scimago") or {}).get("best_quartile")
+        if best_q == "Q1":
+            summary["q1"] += 1
+        elif best_q == "Q2":
+            summary["q2"] += 1
+        elif best_q == "Q3":
+            summary["q3"] += 1
+        elif best_q == "Q4":
+            summary["q4"] += 1
+        else:
+            summary["unranked"] += 1
+        core_obj = quality.get("core_conference")
+        if core_obj and core_obj.get("rank") in ("A*", "A", "B", "C"):
+            summary["core_ranked"] += 1
+        if (quality.get("scopus") or {}).get("is_indexed"):
+            summary["scopus_active"] += 1
+        if paper_clean.get("is_oa"):
+            summary["open_access"] += 1
+        if quality.get("is_preprint"):
+            summary["preprints"] += 1
+        if paper_clean.get("is_retracted"):
+            summary["retracted"] += 1
+    return summary
+
+
 @app.get("/api/papers/search")
 def discover_papers(
     q: str = Query(..., min_length=1),
@@ -205,9 +265,27 @@ def discover_papers(
     (SCImago Quartiles, Scopus coverage, CORE conference tiers, CWTS/DOAJ lists),
     citation context, and structured metadata for systematic literature reviews.
     """
-    has_post_filter = (quartile and quartile != "all") or scopus_only
+    has_local_filter = bool((quartile and quartile != "all") or scopus_only)
+    has_provider_gap_filter = bool(
+        provider in ("crossref", "arxiv")
+        and (open_access_only or exclude_preprints or (provider == "arxiv" and (year_from or year_to)))
+    )
+    has_post_filter = has_local_filter or has_provider_gap_filter
     needs_rerank = sort_by in ("recommended", "quality")
-    fetch_size = min(40, max(per_page, 35)) if (has_post_filter or needs_rerank) else per_page
+    use_two_page_window = (not has_post_filter) and needs_rerank and (per_page * 2 <= 40)
+
+    if use_two_page_window:
+        fetch_size = per_page * 2
+        api_page = ((page - 1) // 2) + 1
+        local_offset = ((page - 1) % 2) * per_page
+    elif has_post_filter or needs_rerank:
+        fetch_size = min(40, max(per_page, 35))
+        api_page = page
+        local_offset = 0
+    else:
+        fetch_size = per_page
+        api_page = page
+        local_offset = 0
 
     api_sort = "relevance" if needs_rerank else sort_by
     raw = search_papers(
@@ -219,11 +297,13 @@ def discover_papers(
         exclude_preprints=exclude_preprints,
         core_only=core_only,
         sort_by=api_sort,
-        page=page,
+        page=api_page,
         per_page=fetch_size,
     )
 
     papers = raw.get("results", [])
+    actual_provider = raw.get("provider", provider)
+    fallback_from = raw.get("fallback_from")
 
     # Batch-fetch OpenAlex source stats for venues not in local rankings.db (or all distinct OA source IDs)
     oa_source_ids = []
@@ -234,19 +314,6 @@ def discover_papers(
     oa_source_map = batch_fetch_openalex_sources(oa_source_ids) if oa_source_ids else {}
 
     enriched = []
-    summary = {
-        "total_fetched": len(papers),
-        "q1": 0,
-        "q2": 0,
-        "q3": 0,
-        "q4": 0,
-        "core_ranked": 0,
-        "scopus_active": 0,
-        "open_access": 0,
-        "preprints": 0,
-        "retracted": 0,
-    }
-
     for p in papers:
         src = dict(p.get("source_data") or {})
         sid = (src.get("id") or "").split("/")[-1]
@@ -261,27 +328,21 @@ def discover_papers(
         # Drop verbose source_data blob from JSON payload to keep API snappy
         paper_clean = {k: v for k, v in p.items() if k != "source_data"}
 
-        best_q = (quality.get("scimago") or {}).get("best_quartile")
-        if best_q == "Q1":
-            summary["q1"] += 1
-        elif best_q == "Q2":
-            summary["q2"] += 1
-        elif best_q == "Q3":
-            summary["q3"] += 1
-        elif best_q == "Q4":
-            summary["q4"] += 1
-        core_obj = quality.get("core_conference")
-        if core_obj and core_obj.get("rank") in ("A*", "A", "B", "C"):
-            summary["core_ranked"] += 1
-        if (quality.get("scopus") or {}).get("is_indexed"):
-            summary["scopus_active"] += 1
-        if paper_clean.get("is_oa"):
-            summary["open_access"] += 1
-        if quality.get("is_preprint"):
-            summary["preprints"] += 1
-        if paper_clean.get("is_retracted"):
-            summary["retracted"] += 1
-
+        if year_from or year_to:
+            try:
+                yr_int = int(paper_clean.get("year") or 0)
+            except (TypeError, ValueError):
+                yr_int = 0
+            if yr_int <= 0:
+                continue
+            if year_from and yr_int < year_from:
+                continue
+            if year_to and yr_int > year_to:
+                continue
+        if open_access_only and not paper_clean.get("is_oa"):
+            continue
+        if exclude_preprints and (quality.get("is_preprint") or paper_clean.get("work_type") == "preprint"):
+            continue
         if scopus_only and not (quality.get("scopus") or {}).get("is_indexed"):
             continue
         if not _matches_quartile_filter(quality, quartile):
@@ -338,17 +399,53 @@ def discover_papers(
             item for _, item in sorted(enumerate(enriched), key=_recommended_score, reverse=True)
         ]
 
+    displayed = enriched[local_offset:local_offset + per_page]
+    summary = _compute_search_summary(displayed)
+    filtered_summary = _compute_search_summary(enriched)
+
+    raw_total = int(raw.get("total") or 0)
+    provider_total_is_filtered = (
+        not raw.get("error")
+        and (
+            actual_provider == "doi"
+            or (
+                actual_provider == "openalex"
+                and not has_local_filter
+                and fallback_from != "core_empty"
+            )
+        )
+    )
+    effective_post_filter = has_post_filter or (len(enriched) < len(papers))
+
+    if actual_provider == "doi" or not papers:
+        has_more = False
+    elif use_two_page_window:
+        has_more = (
+            (local_offset + len(displayed) < len(enriched))
+            or (api_page * fetch_size < raw_total and not (len(enriched) < len(papers) and local_offset > 0))
+        )
+    else:
+        has_more = bool(api_page * fetch_size < raw_total)
+
     return {
         "success": True,
         "query": q,
-        "provider": raw.get("provider", provider),
-        "fallback_from": raw.get("fallback_from"),
+        "provider": actual_provider,
+        "fallback_from": fallback_from,
         "error": raw.get("error"),
-        "total_remote": raw.get("total", len(enriched)),
+        "total_remote": raw_total,
+        "provider_total": raw_total,
+        "provider_total_is_filtered": provider_total_is_filtered,
+        "candidate_pool_count": len(papers),
+        "filtered_candidate_count": len(enriched),
+        "displayed_count": len(displayed),
+        "has_post_filter": effective_post_filter,
+        "has_more": has_more,
         "page": page,
         "per_page": per_page,
         "summary": summary,
-        "results": enriched[:per_page] if (has_post_filter or needs_rerank) else enriched,
+        "filtered_summary": filtered_summary,
+        "results": displayed,
     }
 
 
@@ -459,14 +556,91 @@ async def evaluate_input(
     }
 
 
+@app.get("/api/groups")
+def list_groups(user: dict = Depends(get_current_user)):
+    groups = get_groups(user_id=user["id"])
+    counts = get_group_counts(user_id=user["id"])
+    return {
+        "success": True,
+        "groups": groups,
+        "total_count": counts["total_count"],
+        "ungrouped_count": counts["ungrouped_count"],
+    }
+
+
+@app.post("/api/groups")
+def create_review_group(data: GroupCreateRequest, user: dict = Depends(get_current_user)):
+    name = (data.name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Enter a name for the research topic group.")
+    if len(name) > 80:
+        raise HTTPException(status_code=400, detail="Group name must be 80 characters or fewer.")
+    desc = (data.description or "").strip()
+    if len(desc) > 240:
+        raise HTTPException(status_code=400, detail="Description must be 240 characters or fewer.")
+    try:
+        group = create_group(user_id=user["id"], name=name, description=desc)
+    except ValueError as err:
+        raise HTTPException(status_code=409, detail=str(err))
+    return {"success": True, "group": group}
+
+
+@app.put("/api/groups/{group_id}")
+def edit_review_group(group_id: int, data: GroupUpdateRequest, user: dict = Depends(get_current_user)):
+    raw = data.model_dump(exclude_unset=True)
+    if "name" in raw:
+        name = (raw["name"] or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Group name cannot be empty.")
+        if len(name) > 80:
+            raise HTTPException(status_code=400, detail="Group name must be 80 characters or fewer.")
+    if "description" in raw and len((raw["description"] or "").strip()) > 240:
+        raise HTTPException(status_code=400, detail="Description must be 240 characters or fewer.")
+    try:
+        group = update_group(
+            group_id=group_id,
+            user_id=user["id"],
+            name=raw.get("name"),
+            description=raw.get("description"),
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=409, detail=str(err))
+    if not group:
+        raise HTTPException(status_code=404, detail="Research group not found.")
+    return {"success": True, "group": group}
+
+
+@app.delete("/api/groups/{group_id}")
+def remove_review_group(group_id: int, user: dict = Depends(get_current_user)):
+    deleted = delete_group(group_id=group_id, user_id=user["id"])
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Research group not found.")
+    return {"success": True}
+
+
 @app.get("/api/papers")
-def list_papers(search: Optional[str] = None, user: dict = Depends(get_current_user)):
-    return {"papers": get_papers(search=search, user_id=user["id"])}
+def list_papers(
+    search: Optional[str] = None,
+    group_id: Optional[int] = Query(None),
+    ungrouped: bool = Query(False),
+    user: dict = Depends(get_current_user),
+):
+    return {
+        "papers": get_papers(
+            search=search,
+            user_id=user["id"],
+            group_id=group_id,
+            ungrouped=ungrouped,
+        )
+    }
 
 
 @app.post("/api/papers")
 def create_paper(data: PaperCreateRequest, user: dict = Depends(get_current_user)):
-    paper_id = add_paper(data.model_dump(), user_id=user["id"])
+    try:
+        paper_id = add_paper(data.model_dump(), user_id=user["id"])
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
     return {"success": True, "paper_id": paper_id, "message": "Paper approved and added to literature review table!"}
 
 
@@ -480,8 +654,16 @@ def read_paper(paper_id: int, user: dict = Depends(get_current_user)):
 
 @app.put("/api/papers/{paper_id}")
 def edit_paper(paper_id: int, data: PaperUpdateRequest, user: dict = Depends(get_current_user)):
-    updates = {k: v for k, v in data.model_dump().items() if v is not None}
-    success = update_paper(paper_id, updates, user_id=user["id"])
+    updates = {}
+    for k, v in data.model_dump(exclude_unset=True).items():
+        if k == "group_id":
+            updates[k] = v
+        elif v is not None:
+            updates[k] = v
+    try:
+        success = update_paper(paper_id, updates, user_id=user["id"])
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
     if not success:
         raise HTTPException(status_code=404, detail="Paper not found or no updates provided")
     return {"success": True}
@@ -496,19 +678,34 @@ def remove_paper(paper_id: int, user: dict = Depends(get_current_user)):
 
 
 @app.get("/api/export/{fmt}")
-def export_papers(fmt: str, user: dict = Depends(get_export_user)):
+def export_papers(
+    fmt: str,
+    group_id: Optional[int] = Query(None),
+    ungrouped: bool = Query(False),
+    user: dict = Depends(get_export_user),
+):
+    filename_suffix = ""
+    if ungrouped:
+        filename_suffix = "_ungrouped"
+    elif group_id is not None:
+        grp = get_group(group_id, user_id=user["id"])
+        if not grp:
+            raise HTTPException(status_code=404, detail="Research group not found.")
+        slug = re.sub(r"[^a-z0-9]+", "_", grp["name"].lower()).strip("_")[:40]
+        filename_suffix = f"_{slug}" if slug else f"_group_{group_id}"
+
     if fmt == "csv":
-        csv_path = export_to_csv(user_id=user["id"])
-        return FileResponse(csv_path, media_type="text/csv", filename="literature_review.csv")
+        csv_path = export_to_csv(user_id=user["id"], group_id=group_id, ungrouped=ungrouped)
+        return FileResponse(csv_path, media_type="text/csv", filename=f"literature_review{filename_suffix}.csv")
     elif fmt == "xlsx":
-        xlsx_path = export_to_excel(user_id=user["id"])
+        xlsx_path = export_to_excel(user_id=user["id"], group_id=group_id, ungrouped=ungrouped)
         return FileResponse(
             xlsx_path,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            filename="literature_review.xlsx",
+            filename=f"literature_review{filename_suffix}.xlsx",
         )
     elif fmt == "markdown":
-        md_text = export_to_markdown(user_id=user["id"])
+        md_text = export_to_markdown(user_id=user["id"], group_id=group_id, ungrouped=ungrouped)
         return PlainTextResponse(md_text, media_type="text/markdown")
     else:
         raise HTTPException(status_code=400, detail="Invalid format. Choose csv, xlsx, or markdown.")

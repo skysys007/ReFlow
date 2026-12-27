@@ -31,7 +31,7 @@
   </script>
   <script src="https://unpkg.com/lucide@latest"></script>
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-  <link rel="stylesheet" href="/css/style.css?v=13">
+  <link rel="stylesheet" href="/css/style.css?v=14">
 </head>
 <body class="flex flex-col bg-[#fcfcfd] text-[#141314]">
 
@@ -278,6 +278,7 @@
         <div class="flex flex-wrap items-center gap-2.5">
           <span id="discover-result-count" class="font-display font-medium text-[#141314] text-base"></span>
           <span id="discover-provider-pill" class="neutral-pill"></span>
+          <span id="discover-scope-note" class="text-[#5c5c5c] tabular-nums"></span>
         </div>
         <div id="discover-summary-pills" class="flex flex-wrap items-center gap-2"></div>
       </div>
@@ -571,14 +572,31 @@
 
         <div id="permission-gate-box" class="framed-panel p-6 space-y-5">
           <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#e8e8ea] pb-4">
-            <div>
-              <h3 class="font-display text-lg font-medium text-[#141314]">Add to literature review table</h3>
-              <p class="text-xs text-[#5c5c5c] mt-0.5">Verify or edit the 9 columns before saving.</p>
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="font-display text-lg font-medium text-[#141314]">Add to literature review table</h3>
+                <span id="extraction-scope-pill" class="hidden status-pill"><span class="dot"></span><span></span></span>
+                <span id="extraction-method-pill" class="hidden neutral-pill"></span>
+              </div>
+              <p class="text-xs text-[#5c5c5c]">Verify or edit the 9 columns before saving.</p>
             </div>
             <div class="flex gap-2">
               <button onclick="discardPaper()" class="btn-pill-secondary !h-9 !px-4 !text-xs">Discard</button>
               <button onclick="approveAndAddToTable()" class="btn-pill-primary !h-9 !px-5 !text-xs">Approve &amp; save</button>
             </div>
+          </div>
+
+          <!-- Structured Methodology Breakdown & Supporting Passages -->
+          <div id="extraction-provenance-box" class="hidden rounded-xl bg-[#f4f3f4] border border-[#e8e8ea] p-4 space-y-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-medium text-[#141314]">Explicitly extracted methodology breakdown</span>
+              <span class="text-[11px] text-[#5c5c5c]">Only explicitly stated items shown · measured outcomes kept in Results</span>
+            </div>
+            <div id="extraction-slots-grid" class="grid grid-cols-1 md:grid-cols-2 gap-2.5"></div>
+            <details id="extraction-evidence-details" class="hidden pt-2 border-t border-[#e8e8ea]">
+              <summary class="cursor-pointer font-medium text-[#141314] hover:underline select-none" id="extraction-evidence-summary">Supporting source passages</summary>
+              <div id="extraction-evidence-list" class="mt-2.5 space-y-2 max-h-64 overflow-y-auto pr-1"></div>
+            </details>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
@@ -587,7 +605,16 @@
             <div class="space-y-1.5"><label class="font-medium text-[#454545]">Journal</label><input type="text" id="field-journal" class="w-full rounded-lg p-2.5"></div>
             <div class="space-y-1.5"><label class="font-medium text-[#454545]">Year</label><input type="text" id="field-year" class="w-full rounded-lg p-2.5"></div>
             <div class="space-y-1.5"><label class="font-medium text-[#454545]">DOI</label><input type="text" id="field-doi" class="w-full rounded-lg p-2.5"></div>
-            <div class="space-y-1.5"><label class="font-medium text-[#454545]">Relevance</label><input type="text" id="field-relevance" class="w-full rounded-lg p-2.5"></div>
+            <div class="space-y-1.5">
+              <label for="field-group-id" class="font-medium text-[#454545]">Research topic group</label>
+              <div class="flex items-center gap-1.5">
+                <select id="field-group-id" class="flex-1 rounded-lg p-2.5 text-xs">
+                  <option value="">Ungrouped</option>
+                </select>
+                <button type="button" onclick="openGroupModal(null, 'evaluator')" class="btn-pill-secondary !h-[36px] !px-3 !text-[11.5px] shrink-0" title="Create new research topic group">+ New</button>
+              </div>
+            </div>
+            <div class="md:col-span-2 lg:col-span-3 space-y-1.5"><label class="font-medium text-[#454545]">Relevance</label><input type="text" id="field-relevance" class="w-full rounded-lg p-2.5"></div>
             <div class="md:col-span-2 lg:col-span-3 space-y-1.5"><label class="font-medium text-[#454545]">Methodology</label><textarea id="field-methodology" rows="2" class="w-full rounded-lg p-2.5"></textarea></div>
             <div class="md:col-span-2 lg:col-span-3 space-y-1.5"><label class="font-medium text-[#454545]">Result</label><textarea id="field-result" rows="2" class="w-full rounded-lg p-2.5"></textarea></div>
             <div class="md:col-span-2 lg:col-span-3 space-y-1.5"><label class="font-medium text-[#454545]">Limitations</label><textarea id="field-limitations" rows="2" class="w-full rounded-lg p-2.5"></textarea></div>
@@ -605,7 +632,7 @@
           <h1 class="font-display text-[40px] sm:text-[48px] font-medium text-[#141314] leading-[1.04] tracking-[-0.03em]">
             Literature review
           </h1>
-          <p class="text-[16px] text-[#454545]">9-column structured synthesis matrix synced live to CSV and Excel.</p>
+          <p class="text-[16px] text-[#454545]">Structured synthesis matrix organized by research topic groups, synced live to CSV and Excel.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <button onclick="exportData('xlsx')" class="btn-pill-secondary !h-9 !px-4 !text-xs">Excel</button>
@@ -616,6 +643,25 @@
       </div>
 
       <div class="inset-stage space-y-4">
+        <!-- Research Topic Groups Bar -->
+        <div id="review-groups-section" class="framed-panel p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <span class="text-[12px] font-medium text-[#141314]">Research topic groups</span>
+              <span id="active-group-description" class="text-[12px] text-[#5c5c5c] truncate"></span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" id="edit-active-group-btn" onclick="editActiveGroup()" class="hidden btn-pill-secondary !h-7 !px-3 !text-[11.5px]">Rename</button>
+              <button type="button" id="delete-active-group-btn" onclick="deleteActiveGroup()" class="hidden btn-pill-secondary !h-7 !px-3 !text-[11.5px] !text-[#991b1b] hover:!border-[#f3c8c8]">Delete</button>
+              <button type="button" id="new-group-btn" onclick="openGroupModal()" class="btn-pill-secondary !h-7 !px-3 !text-[11.5px]">
+                <i data-lucide="folder-plus" class="w-3.5 h-3.5"></i>
+                <span>New group</span>
+              </button>
+            </div>
+          </div>
+          <div id="review-groups-bar" class="flex flex-wrap items-center gap-1.5"></div>
+        </div>
+
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="relative w-full sm:w-80">
             <i data-lucide="search" class="w-4 h-4 text-[#5c5c5c] absolute left-3.5 top-1/2 -translate-y-1/2"></i>
@@ -631,6 +677,7 @@
                 <tr>
                   <th class="py-3 px-3.5 w-10 text-center">#</th>
                   <th class="py-3 px-3.5 min-w-[230px]">Title</th>
+                  <th class="py-3 px-3.5 min-w-[155px]">Topic Group</th>
                   <th class="py-3 px-3.5 min-w-[140px]">Author</th>
                   <th class="py-3 px-3.5 min-w-[150px]">Journal</th>
                   <th class="py-3 px-3.5 w-16 text-center">Year</th>
@@ -646,7 +693,7 @@
             </table>
           </div>
           <div class="framed-foot">
-            <span id="table-row-count" class="tabular-nums">0 papers · 9 structured columns</span>
+            <span id="table-row-count" class="tabular-nums">0 papers · structured columns</span>
             <span id="last-sync-time" class="tabular-nums">CSV · XLSX · Markdown</span>
           </div>
         </div>
@@ -745,6 +792,39 @@
     </div>
   </div>
 
+  <!-- MODAL: Research Topic Group Create / Edit -->
+  <div id="group-modal" class="hidden fixed inset-0 z-50 bg-[#141314]/35 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6" onclick="if (event.target === this) closeGroupModal()">
+    <div class="w-full max-w-[440px] rounded-2xl p-6 sm:p-7 space-y-5 bg-[#fcfcfd] border border-[#dddddd] shadow-[0_28px_64px_-24px_rgba(20,19,20,0.22)]">
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <h3 id="group-modal-title" class="font-display text-[22px] font-medium text-[#141314] leading-[1.2] tracking-[-0.02em]">New research topic group</h3>
+          <p class="text-[12.5px] text-[#5c5c5c] mt-1">Organize literature review papers by research topic or chapter.</p>
+        </div>
+        <button type="button" onclick="closeGroupModal()" class="w-9 h-9 rounded-full border border-[#dddddd] bg-[#fcfcfd] hover:bg-[#f4f3f4] inline-flex items-center justify-center text-[#454545] hover:text-[#141314] shrink-0 transition" aria-label="Close group dialog">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <form id="group-form" onsubmit="submitGroupForm(event)" class="space-y-3.5 text-[13px]">
+        <div class="space-y-1.5">
+          <label for="group-name-input" class="font-medium text-[#454545]">Research topic name</label>
+          <input type="text" id="group-name-input" required maxlength="80" class="w-full rounded-lg px-3.5 py-2.5 text-[14px]" placeholder="e.g. LLM Reasoning, Federated Learning">
+        </div>
+        <div class="space-y-1.5">
+          <label for="group-desc-input" class="font-medium text-[#454545]">Notes / scope <span class="text-[#5c5c5c] font-normal">(optional)</span></label>
+          <textarea id="group-desc-input" rows="2" maxlength="240" class="w-full rounded-lg px-3.5 py-2.5 text-[13.5px]" placeholder="Key research questions or inclusion criteria for this topic..."></textarea>
+        </div>
+
+        <div id="group-error-msg" class="hidden rounded-lg px-3.5 py-2.5 text-[12.5px] bg-[#fef2f2] border border-[#f3c8c8] text-[#991b1b]"></div>
+
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button type="button" onclick="closeGroupModal()" class="btn-pill-secondary !h-9 !px-4 !text-[13px]">Cancel</button>
+          <button type="submit" id="group-submit-btn" class="btn-pill-primary !h-9 !px-5 !text-[13px]">Create group</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- MODAL: Auth (JWT Login / Register) -->
   <div id="auth-modal" class="hidden fixed inset-0 z-50 bg-[#141314]/35 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6" onclick="if (event.target === this) closeAuthModal()">
     <div class="w-full max-w-[420px] rounded-2xl p-6 sm:p-7 space-y-5 bg-[#fcfcfd] border border-[#dddddd] shadow-[0_28px_64px_-24px_rgba(20,19,20,0.22)]">
@@ -784,7 +864,7 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=15"></script>
+  <script src="/js/app.js?v=18"></script>
   <script>lucide.createIcons();</script>
 </body>
 </html>

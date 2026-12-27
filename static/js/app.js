@@ -2,6 +2,11 @@ let currentInputMode = 'image';
 let selectedFile = null;
 let currentEvaluatedData = null;
 let papersCache = [];
+let groupsCache = [];
+let groupCounts = { total_count: 0, ungrouped_count: 0 };
+let activeGroupFilter = 'all';
+let groupModalTargetId = null;
+let groupModalAfterSaveTarget = null;
 
 // Discover state
 let discoverState = {
@@ -10,6 +15,9 @@ let discoverState = {
   perPage: 20,
   totalRemote: 0,
   results: [],
+  summary: null,
+  searchSeq: 0,
+  abortController: null,
 };
 
 // Venue explorer state
@@ -52,11 +60,16 @@ function clearAuthSession() {
   authState.token = null;
   authState.user = null;
   papersCache = [];
+  groupsCache = [];
+  groupCounts = { total_count: 0, ungrouped_count: 0 };
+  activeGroupFilter = 'all';
   try {
     localStorage.removeItem('reflow_jwt');
     localStorage.removeItem('reflow_user');
   } catch (_) {}
   renderAuthControls();
+  renderGroupsBar();
+  populateEvaluatorGroupSelect('');
 }
 
 function renderAuthControls() {
@@ -149,7 +162,7 @@ async function submitAuthForm(e) {
     const cb = pendingAuthCallback;
     pendingAuthCallback = null;
     document.getElementById('auth-modal').classList.add('hidden');
-    await Promise.all([loadPapers(), loadSettings()]);
+    await Promise.all([loadGroups(), loadPapers(), loadSettings()]);
     if (typeof cb === 'function') cb();
   } catch (err) {
     errEl.textContent = err.message;
@@ -185,6 +198,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   updateFilterBadge();
   loadStoredAuth();
   renderAuthControls();
+  renderGroupsBar();
   setupDropZone();
   loadRankingsOverview();
   loadHomeTopVenues();
@@ -195,6 +209,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (meResp.ok) {
         const meData = await meResp.json();
         if (meData.user) setAuthSession(authState.token, meData.user);
+        await loadGroups();
         loadPapers();
         loadSettings();
       } else {
@@ -211,6 +226,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (e.key === 'Escape') {
       closeModal();
       closeAuthModal();
+      closeGroupModal();
     }
   });
 });
@@ -270,7 +286,9 @@ function switchTab(tabId) {
   }
 
   if (tabId === 'table') {
-    loadPapers();
+    Promise.all([loadGroups(), loadPapers()]);
+  } else if (tabId === 'evaluator') {
+    if (authState.token && !groupsCache.length) loadGroups();
   } else if (tabId === 'settings') {
     renderAuthControls();
     if (authState.token) loadSettings();
@@ -398,6 +416,35 @@ function updateFilterBadge() {
   if (resetBtn) resetBtn.classList.toggle('hidden', !isCustom);
 }
 
+function clearDiscoverResultsView({ showEmpty = false } = {}) {
+  discoverState.results = [];
+  discoverState.totalRemote = 0;
+  discoverState.summary = null;
+
+  const countEl = document.getElementById('discover-result-count');
+  const providerEl = document.getElementById('discover-provider-pill');
+  const scopeEl = document.getElementById('discover-scope-note');
+  const pillsEl = document.getElementById('discover-summary-pills');
+  const listEl = document.getElementById('discover-results-list');
+  const pageInfoEl = document.getElementById('discover-page-info');
+  const summaryBar = document.getElementById('discover-summary-bar');
+  const pagEl = document.getElementById('discover-pagination');
+  const emptyEl = document.getElementById('discover-empty-state');
+
+  if (countEl) countEl.textContent = '';
+  if (providerEl) providerEl.textContent = '';
+  if (scopeEl) {
+    scopeEl.textContent = '';
+    scopeEl.removeAttribute('title');
+  }
+  if (pillsEl) pillsEl.innerHTML = '';
+  if (listEl) listEl.innerHTML = '';
+  if (pageInfoEl) pageInfoEl.textContent = '';
+  if (summaryBar) summaryBar.classList.add('hidden');
+  if (pagEl) pagEl.classList.add('hidden');
+  if (emptyEl) emptyEl.classList.toggle('hidden', !showEmpty);
+}
+
 function resetDiscoverFilters() {
   document.getElementById('filter-scopus-only').checked = false;
   document.getElementById('filter-oa-only').checked = false;
@@ -409,18 +456,37 @@ function resetDiscoverFilters() {
   document.getElementById('filter-year-from').value = '';
   document.getElementById('filter-year-to').value = '';
   updateFilterBadge();
+  discoverState.page = 1;
   const q = document.getElementById('discover-query-input').value.trim();
   if (q) {
-    discoverState.page = 1;
     executePaperSearch();
+  } else {
+    if (discoverState.abortController) {
+      discoverState.abortController.abort();
+      discoverState.abortController = null;
+    }
+    discoverState.searchSeq += 1;
+    discoverState.query = '';
+    document.getElementById('discover-loading').classList.add('hidden');
+    document.getElementById('discover-search-btn').disabled = false;
+    clearDiscoverResultsView({ showEmpty: true });
   }
 }
 
 function applyDiscoverFilters() {
   updateFilterBadge();
-  const q = document.getElementById('discover-query-input').value.trim();
-  if (!q) return;
   discoverState.page = 1;
+  const q = document.getElementById('discover-query-input').value.trim();
+  if (!q) {
+    if (discoverState.abortController) {
+      discoverState.abortController.abort();
+      discoverState.abortController = null;
+    }
+    discoverState.searchSeq += 1;
+    discoverState.query = '';
+    clearDiscoverResultsView({ showEmpty: true });
+    return;
+  }
   executePaperSearch();
 }
 
@@ -439,6 +505,13 @@ async function executePaperSearch() {
     return;
   }
   discoverState.query = query;
+
+  if (discoverState.abortController) {
+    discoverState.abortController.abort();
+  }
+  const controller = new AbortController();
+  discoverState.abortController = controller;
+  const reqSeq = ++discoverState.searchSeq;
 
   const quartile = document.getElementById('filter-quartile').value;
   const sortBy = document.getElementById('filter-sort').value;
@@ -465,33 +538,39 @@ async function executePaperSearch() {
   if (yearFrom) params.set('year_from', yearFrom);
   if (yearTo) params.set('year_to', yearTo);
 
-  document.getElementById('discover-empty-state').classList.add('hidden');
-  document.getElementById('discover-summary-bar').classList.add('hidden');
-  document.getElementById('discover-results-list').innerHTML = '';
-  document.getElementById('discover-pagination').classList.add('hidden');
+  clearDiscoverResultsView({ showEmpty: false });
   document.getElementById('discover-loading').classList.remove('hidden');
 
   const btn = document.getElementById('discover-search-btn');
   btn.disabled = true;
 
   try {
-    const resp = await fetch(`/api/papers/search?${params.toString()}`);
+    const resp = await fetch(`/api/papers/search?${params.toString()}`, {
+      signal: controller.signal,
+    });
     const data = await resp.json();
+    if (reqSeq !== discoverState.searchSeq) return;
     if (!resp.ok || !data.success) {
       throw new Error(data.detail || data.error || 'Search failed');
     }
     discoverState.results = data.results || [];
-    discoverState.totalRemote = data.total_remote || 0;
+    discoverState.totalRemote = data.provider_total ?? data.total_remote ?? 0;
+    discoverState.summary = data.summary || null;
     renderDiscoverResults(data);
   } catch (err) {
+    if (err.name === 'AbortError' || reqSeq !== discoverState.searchSeq) return;
+    clearDiscoverResultsView({ showEmpty: false });
     document.getElementById('discover-results-list').innerHTML = `
       <div class="framed-panel p-6 border border-[#f3c8c8] bg-[#fef2f2] text-[#991b1b] text-sm">
         Error searching papers: ${escapeHtml(err.message)}
       </div>
     `;
   } finally {
-    document.getElementById('discover-loading').classList.add('hidden');
-    btn.disabled = false;
+    if (reqSeq === discoverState.searchSeq) {
+      document.getElementById('discover-loading').classList.add('hidden');
+      btn.disabled = false;
+      discoverState.abortController = null;
+    }
   }
 }
 
@@ -519,26 +598,55 @@ function getScoreColorClasses(score, badgeType) {
 function renderDiscoverResults(data) {
   const results = data.results || [];
   const summary = data.summary || {};
+  const displayedCount = Number(data.displayed_count ?? results.length);
+  const filteredCount = Number(data.filtered_candidate_count ?? displayedCount);
+  const candidatePoolCount = Number(data.candidate_pool_count ?? displayedCount);
+  const providerTotal = Number(data.provider_total ?? data.total_remote ?? 0);
+  const providerTotalIsFiltered = Boolean(data.provider_total_is_filtered);
+
   const summaryBar = document.getElementById('discover-summary-bar');
   const listEl = document.getElementById('discover-results-list');
   const pagEl = document.getElementById('discover-pagination');
+  const scopeEl = document.getElementById('discover-scope-note');
 
   summaryBar.classList.remove('hidden');
   document.getElementById('discover-result-count').textContent =
-    `${results.length} paper${results.length === 1 ? '' : 's'} of ${Number(data.total_remote || 0).toLocaleString()}`;
+    `Showing ${displayedCount} paper${displayedCount === 1 ? '' : 's'}`;
   document.getElementById('discover-provider-pill').textContent =
     `${(data.provider || 'openalex').toUpperCase()}` + (data.fallback_from ? ' fallback' : '');
 
-  const pillsHtml = [
-    summary.q1 ? `<span class="status-pill"><span class="dot"></span>Q1: ${summary.q1}</span>` : '',
-    summary.q2 ? `<span class="neutral-pill">Q2: ${summary.q2}</span>` : '',
-    summary.q3 ? `<span class="px-2.5 h-6 inline-flex items-center rounded-full text-[11.5px] font-medium bg-[#fef9ec] text-[#854d0e] border border-[#ead7a3]">Q3: ${summary.q3}</span>` : '',
-    summary.q4 ? `<span class="neutral-pill">Q4: ${summary.q4}</span>` : '',
-    summary.core_ranked ? `<span class="status-pill"><span class="dot"></span>CORE: ${summary.core_ranked}</span>` : '',
-    `<span class="neutral-pill">Scopus Active: ${summary.scopus_active || 0}</span>`,
-    `<span class="neutral-pill">Open Access: ${summary.open_access || 0}</span>`,
-  ].filter(Boolean).join('');
-  document.getElementById('discover-summary-pills').innerHTML = pillsHtml;
+  if (scopeEl) {
+    const scopeParts = [];
+    if (candidatePoolCount > 0 && (data.has_post_filter || filteredCount !== displayedCount || candidatePoolCount !== displayedCount)) {
+      scopeParts.push(`${filteredCount.toLocaleString()} verified in ${candidatePoolCount.toLocaleString()} checked`);
+    }
+    if (!data.error) {
+      if (providerTotalIsFiltered) {
+        scopeParts.push(`~${providerTotal.toLocaleString()} provider matches`);
+        scopeEl.removeAttribute('title');
+      } else {
+        scopeParts.push(`~${providerTotal.toLocaleString()} unfiltered provider matches`);
+        scopeEl.setAttribute('title', 'Reported by the search provider before local quartile, Scopus, or fallback filters were applied.');
+      }
+    }
+    scopeEl.textContent = scopeParts.join(' · ');
+  }
+
+  if (displayedCount > 0) {
+    const pillsHtml = [
+      `<span class="text-[#5c5c5c] text-[11.5px]">Displayed page:</span>`,
+      summary.q1 ? `<span class="status-pill"><span class="dot"></span>Q1: ${summary.q1}</span>` : '',
+      summary.q2 ? `<span class="neutral-pill">Q2: ${summary.q2}</span>` : '',
+      summary.q3 ? `<span class="px-2.5 h-6 inline-flex items-center rounded-full text-[11.5px] font-medium bg-[#fef9ec] text-[#854d0e] border border-[#ead7a3]">Q3: ${summary.q3}</span>` : '',
+      summary.q4 ? `<span class="neutral-pill">Q4: ${summary.q4}</span>` : '',
+      summary.core_ranked ? `<span class="status-pill"><span class="dot"></span>CORE: ${summary.core_ranked}</span>` : '',
+      `<span class="neutral-pill">Scopus Active: ${summary.scopus_active || 0}</span>`,
+      `<span class="neutral-pill">Open Access: ${summary.open_access || 0}</span>`,
+    ].filter(Boolean).join('');
+    document.getElementById('discover-summary-pills').innerHTML = pillsHtml;
+  } else {
+    document.getElementById('discover-summary-pills').innerHTML = '';
+  }
 
   if (results.length === 0) {
     if (data.error) {
@@ -550,16 +658,29 @@ function renderDiscoverResults(data) {
           <p class="text-xs text-[#8e8e96] pt-1">Try again shortly, switch Provider to Crossref or arXiv, or add a free OpenAlex API key in Settings.</p>
         </div>
       `;
+      pagEl.classList.add('hidden');
     } else {
+      const noResultsTitle = discoverState.page > 1
+        ? `No matching papers on page ${discoverState.page}`
+        : 'No papers matched your current filters';
+      const noResultsSub = discoverState.page > 1
+        ? 'Try returning to the previous page, broadening the quartile filter, or adjusting your query.'
+        : 'Try broadening the quartile filter, toggling off Scopus Active, or widening the year range.';
       listEl.innerHTML = `
         <div class="glass-panel p-12 text-center space-y-2 text-[#5c5c5c]">
           <i data-lucide="search-x" class="w-8 h-8 mx-auto text-[#8e8e96]"></i>
-          <p class="text-sm font-medium text-[#141314]">No papers matched your current filters</p>
-          <p class="text-xs">Try broadening the quartile filter, toggling off Scopus Active, or widening the year range.</p>
+          <p class="text-sm font-medium text-[#141314]">${noResultsTitle}</p>
+          <p class="text-xs">${noResultsSub}</p>
         </div>
       `;
+      const showPagination = discoverState.page > 1 || Boolean(data.has_more);
+      pagEl.classList.toggle('hidden', !showPagination);
+      if (showPagination) {
+        document.getElementById('prev-page-btn').disabled = discoverState.page <= 1;
+        document.getElementById('next-page-btn').disabled = !Boolean(data.has_more);
+        document.getElementById('discover-page-info').textContent = `Page ${discoverState.page} · 0 shown`;
+      }
     }
-    pagEl.classList.add('hidden');
     lucide.createIcons();
     return;
   }
@@ -568,8 +689,8 @@ function renderDiscoverResults(data) {
 
   pagEl.classList.remove('hidden');
   document.getElementById('prev-page-btn').disabled = discoverState.page <= 1;
-  document.getElementById('next-page-btn').disabled = results.length === 0 || discoverState.page * discoverState.perPage >= (data.total_remote || 0);
-  document.getElementById('discover-page-info').textContent = `Page ${discoverState.page}`;
+  document.getElementById('next-page-btn').disabled = !Boolean(data.has_more);
+  document.getElementById('discover-page-info').textContent = `Page ${discoverState.page} · ${displayedCount} shown`;
   lucide.createIcons();
 }
 
@@ -1075,6 +1196,7 @@ async function sendSearchPaperToReview(idx) {
       result: sections.result || '',
       limitations: sections.limitations || '',
       relevance: sections.relevance || '',
+      extraction_details: sections.extraction_details || null,
     },
     evaluation: q,
   };
@@ -1380,9 +1502,108 @@ function renderEvaluationReport(data) {
   document.getElementById('field-result').value = paper.result || '';
   document.getElementById('field-limitations').value = paper.limitations || '';
 
+  const defaultGroupId = paper.group_id !== undefined && paper.group_id !== null
+    ? String(paper.group_id)
+    : (activeGroupFilter !== 'all' && activeGroupFilter !== 'ungrouped' ? String(activeGroupFilter) : '');
+  populateEvaluatorGroupSelect(defaultGroupId);
+
+  renderExtractionProvenance(paper.extraction_details || null);
+
   reportCard.classList.remove('hidden');
   reportCard.scrollIntoView({ behavior: 'smooth' });
   lucide.createIcons();
+}
+
+function renderExtractionProvenance(details) {
+  const scopePill = document.getElementById('extraction-scope-pill');
+  const methodPill = document.getElementById('extraction-method-pill');
+  const box = document.getElementById('extraction-provenance-box');
+  const grid = document.getElementById('extraction-slots-grid');
+  const evDetails = document.getElementById('extraction-evidence-details');
+  const evSummary = document.getElementById('extraction-evidence-summary');
+  const evList = document.getElementById('extraction-evidence-list');
+  if (!box || !grid) return;
+
+  if (!details) {
+    if (scopePill) scopePill.classList.add('hidden');
+    if (methodPill) methodPill.classList.add('hidden');
+    box.classList.add('hidden');
+    grid.innerHTML = '';
+    if (evList) evList.innerHTML = '';
+    return;
+  }
+
+  const scopeLabels = {
+    full_text: details.page_count ? `Based on full text (${details.page_count} pages)` : 'Based on full text',
+    abstract: 'Based on abstract',
+    partial_text: details.page_count ? `Based on partial text (${details.page_count} page)` : 'Based on provided excerpt',
+    image_ocr: 'Based on screenshot OCR',
+    metadata_only: 'Metadata only (no abstract/text)',
+  };
+  const methodLabels = {
+    gemini: 'Gemini · Schema validated',
+    heuristic: 'Structured parser · Validated',
+    hybrid: 'Hybrid · Validated',
+  };
+
+  if (scopePill) {
+    const labelText = scopeLabels[details.source_scope] || 'Extracted text';
+    scopePill.innerHTML = `<span class="dot"></span><span>${escapeHtml(labelText)}</span>`;
+    scopePill.classList.remove('hidden');
+  }
+  if (methodPill) {
+    methodPill.textContent = methodLabels[details.extraction_method] || 'Validated';
+    methodPill.classList.remove('hidden');
+  }
+
+  const slotDefs = [
+    ['study_design', 'Study design'],
+    ['dataset_and_source', 'Dataset & data source'],
+    ['sample_size', 'Sample size'],
+    ['input_features', 'Input features / variables'],
+    ['preprocessing', 'Preprocessing'],
+    ['algorithms_or_methods', 'Algorithms / methods'],
+    ['training_and_validation', 'Training & validation'],
+    ['evaluation_metrics', 'Evaluation metrics'],
+  ];
+  const mDetails = details.methodology_details || {};
+  const populatedSlots = slotDefs.filter(([k]) => Boolean(mDetails[k]));
+
+  if (populatedSlots.length) {
+    grid.innerHTML = populatedSlots.map(([key, label]) => `
+      <div class="rounded-lg bg-[#fcfcfd] border border-[#e8e8ea] px-3 py-2 space-y-0.5">
+        <div class="text-[11px] font-medium text-[#5c5c5c]">${escapeHtml(label)}</div>
+        <div class="text-[12px] text-[#141314] leading-snug">${escapeHtml(mDetails[key])}</div>
+      </div>
+    `).join('');
+  } else {
+    grid.innerHTML = '<div class="md:col-span-2 text-[12px] text-[#5c5c5c]">No explicit structured methodology sub-fields detected in the provided text.</div>';
+  }
+
+  const evidence = details.evidence || [];
+  if (evDetails && evList && evSummary && evidence.length) {
+    evSummary.textContent = `Supporting source passages & references (${evidence.length})`;
+    evList.innerHTML = evidence.map((ev) => {
+      const refParts = [];
+      if (ev.section) refParts.push(ev.section);
+      if (ev.page) refParts.push(`p. ${ev.page}`);
+      const refText = refParts.join(' · ');
+      return `
+        <div class="rounded-lg bg-[#fcfcfd] border border-[#e8e8ea] px-3 py-2 space-y-1">
+          <div class="flex items-center justify-between gap-2 text-[11px]">
+            <span class="neutral-pill !h-[18px] !px-2 !text-[10.5px] capitalize">${escapeHtml(ev.field)}</span>
+            ${refText ? `<span class="text-[#5c5c5c] tabular-nums">${escapeHtml(refText)}</span>` : ''}
+          </div>
+          <p class="text-[11.5px] text-[#454545] leading-relaxed">“${escapeHtml(ev.quote)}”</p>
+        </div>
+      `;
+    }).join('');
+    evDetails.classList.remove('hidden');
+  } else if (evDetails) {
+    evDetails.classList.add('hidden');
+  }
+
+  box.classList.remove('hidden');
 }
 
 function discardPaper() {
@@ -1402,6 +1623,11 @@ async function approveAndAddToTable() {
   const scopus = evalData.scopus || {};
   const wos = evalData.web_of_science || {};
   const scimago = evalData.scimago || {};
+  const rawGroupId = document.getElementById('field-group-id')?.value || '';
+
+  const evalReportPayload = (currentEvaluatedData.paper && currentEvaluatedData.paper.extraction_details)
+    ? { ...evalData, extraction_details: currentEvaluatedData.paper.extraction_details }
+    : evalData;
 
   const payload = {
     title: document.getElementById('field-title').value.trim(),
@@ -1409,6 +1635,7 @@ async function approveAndAddToTable() {
     journal: document.getElementById('field-journal').value.trim(),
     year: document.getElementById('field-year').value.trim(),
     doi: document.getElementById('field-doi').value.trim(),
+    group_id: rawGroupId ? Number(rawGroupId) : null,
     methodology: document.getElementById('field-methodology').value.trim(),
     result: document.getElementById('field-result').value.trim(),
     limitations: document.getElementById('field-limitations').value.trim(),
@@ -1420,11 +1647,11 @@ async function approveAndAddToTable() {
     scimago_quartile: scimago.best_quartile || 'Unknown',
     scimago_h_index: scimago.h_index || null,
     credibility_score: evalData.credibility_score || 'Unverified',
-    evaluation_report: evalData,
+    evaluation_report: evalReportPayload,
   };
 
   if (!authState.token) {
-    pendingAuthCallback = () => approveAndSavePaper();
+    pendingAuthCallback = () => approveAndAddToTable();
     openAuthModal('login', 'Sign in to save this paper to your Literature Review.');
     return;
   }
@@ -1437,7 +1664,7 @@ async function approveAndAddToTable() {
     });
     const res = await resp.json();
     if (resp.status === 401) {
-      pendingAuthCallback = () => approveAndSavePaper();
+      pendingAuthCallback = () => approveAndAddToTable();
       openAuthModal('login', res.detail || 'Session expired. Sign in to save.');
       return;
     }
@@ -1451,6 +1678,10 @@ async function approveAndAddToTable() {
       document.getElementById('text-input').value = '';
       document.getElementById('doi-input').value = '';
       currentEvaluatedData = null;
+      if (rawGroupId && activeGroupFilter !== 'all' && String(activeGroupFilter) !== String(rawGroupId)) {
+        activeGroupFilter = String(rawGroupId);
+      }
+      await loadGroups();
       switchTab('table');
     }
   } catch (err) {
@@ -1459,8 +1690,257 @@ async function approveAndAddToTable() {
 }
 
 // =========================================================================
-// TAB 4: LITERATURE REVIEW TABLE
+// TAB 4: LITERATURE REVIEW TABLE & RESEARCH TOPIC GROUPS
 // =========================================================================
+
+function buildGroupOptionsHtml(selectedGroupId) {
+  const selectedStr = selectedGroupId !== null && selectedGroupId !== undefined && selectedGroupId !== '' ? String(selectedGroupId) : '';
+  const opts = [`<option value=""${selectedStr === '' ? ' selected' : ''}>Ungrouped</option>`];
+  groupsCache.forEach((g) => {
+    const gid = String(g.id);
+    opts.push(`<option value="${gid}"${selectedStr === gid ? ' selected' : ''}>${escapeHtml(g.name)}</option>`);
+  });
+  return opts.join('');
+}
+
+function populateEvaluatorGroupSelect(selectedGroupId = '') {
+  const sel = document.getElementById('field-group-id');
+  if (!sel) return;
+  const targetVal = selectedGroupId !== undefined && selectedGroupId !== null ? String(selectedGroupId) : sel.value;
+  sel.innerHTML = buildGroupOptionsHtml(targetVal);
+}
+
+async function loadGroups() {
+  if (!authState.token) {
+    groupsCache = [];
+    groupCounts = { total_count: 0, ungrouped_count: 0 };
+    renderGroupsBar();
+    populateEvaluatorGroupSelect('');
+    return;
+  }
+  try {
+    const resp = await authFetch('/api/groups');
+    if (!resp.ok) return;
+    const data = await resp.json();
+    groupsCache = data.groups || [];
+    groupCounts = {
+      total_count: Number(data.total_count ?? 0),
+      ungrouped_count: Number(data.ungrouped_count ?? 0),
+    };
+    if (
+      activeGroupFilter !== 'all' &&
+      activeGroupFilter !== 'ungrouped' &&
+      !groupsCache.some((g) => String(g.id) === String(activeGroupFilter))
+    ) {
+      activeGroupFilter = 'all';
+    }
+    renderGroupsBar();
+    populateEvaluatorGroupSelect();
+  } catch (err) {
+    console.error('Error loading groups:', err);
+  }
+}
+
+function renderGroupsBar() {
+  const section = document.getElementById('review-groups-section');
+  const bar = document.getElementById('review-groups-bar');
+  const descEl = document.getElementById('active-group-description');
+  const editBtn = document.getElementById('edit-active-group-btn');
+  const delBtn = document.getElementById('delete-active-group-btn');
+  if (!section || !bar) return;
+
+  const signedIn = Boolean(authState.token);
+  section.classList.toggle('hidden', !signedIn);
+  if (!signedIn) return;
+
+  const activeGroup = groupsCache.find((g) => String(g.id) === String(activeGroupFilter));
+  if (descEl) {
+    descEl.textContent = activeGroup && activeGroup.description
+      ? `· ${activeGroup.description}`
+      : (activeGroupFilter === 'ungrouped' ? '· Papers not yet assigned to a topic group' : '');
+  }
+  if (editBtn) editBtn.classList.toggle('hidden', !activeGroup);
+  if (delBtn) delBtn.classList.toggle('hidden', !activeGroup);
+
+  const pills = [
+    `<button type="button" onclick="selectGroupFilter('all')" class="group-pill ${activeGroupFilter === 'all' ? 'active' : ''}">
+      <span>All papers</span>
+      <span class="group-pill-count">${groupCounts.total_count.toLocaleString()}</span>
+    </button>`,
+  ];
+
+  groupsCache.forEach((g) => {
+    const isActive = String(activeGroupFilter) === String(g.id);
+    pills.push(
+      `<button type="button" onclick="selectGroupFilter('${g.id}')" class="group-pill ${isActive ? 'active' : ''}" title="${escapeAttr(g.description || g.name)}">
+        <span>${escapeHtml(g.name)}</span>
+        <span class="group-pill-count">${Number(g.paper_count || 0).toLocaleString()}</span>
+      </button>`
+    );
+  });
+
+  if (groupCounts.ungrouped_count > 0 || activeGroupFilter === 'ungrouped') {
+    pills.push(
+      `<button type="button" onclick="selectGroupFilter('ungrouped')" class="group-pill ${activeGroupFilter === 'ungrouped' ? 'active' : ''}">
+        <span>Ungrouped</span>
+        <span class="group-pill-count">${groupCounts.ungrouped_count.toLocaleString()}</span>
+      </button>`
+    );
+  }
+
+  bar.innerHTML = pills.join('');
+}
+
+function selectGroupFilter(filterVal) {
+  activeGroupFilter = String(filterVal || 'all');
+  renderGroupsBar();
+  const searchVal = document.getElementById('table-search-input')?.value.trim() || '';
+  loadPapers(searchVal);
+}
+
+function openGroupModal(groupId = null, afterSaveTarget = null) {
+  if (!authState.token) {
+    pendingAuthCallback = () => openGroupModal(groupId, afterSaveTarget);
+    openAuthModal('login', 'Sign in to create and organize research topic groups.');
+    return;
+  }
+  groupModalTargetId = groupId ? Number(groupId) : null;
+  groupModalAfterSaveTarget = afterSaveTarget;
+  const existing = groupModalTargetId ? groupsCache.find((g) => g.id === groupModalTargetId) : null;
+
+  document.getElementById('group-modal-title').textContent = existing ? 'Rename research topic group' : 'New research topic group';
+  document.getElementById('group-submit-btn').textContent = existing ? 'Save changes' : 'Create group';
+  document.getElementById('group-name-input').value = existing ? existing.name : '';
+  document.getElementById('group-desc-input').value = existing ? (existing.description || '') : '';
+  const errEl = document.getElementById('group-error-msg');
+  if (errEl) {
+    errEl.classList.add('hidden');
+    errEl.textContent = '';
+  }
+  document.getElementById('group-modal').classList.remove('hidden');
+  setTimeout(() => {
+    document.getElementById('group-name-input')?.focus();
+  }, 40);
+  lucide.createIcons();
+}
+
+function closeGroupModal() {
+  const modal = document.getElementById('group-modal');
+  if (modal) modal.classList.add('hidden');
+  groupModalTargetId = null;
+  groupModalAfterSaveTarget = null;
+}
+
+async function submitGroupForm(e) {
+  e.preventDefault();
+  if (!authState.token) {
+    openAuthModal('login', 'Sign in to save research topic groups.');
+    return;
+  }
+  const name = document.getElementById('group-name-input').value.trim();
+  const description = document.getElementById('group-desc-input').value.trim();
+  const errEl = document.getElementById('group-error-msg');
+  const submitBtn = document.getElementById('group-submit-btn');
+
+  errEl.classList.add('hidden');
+  submitBtn.disabled = true;
+
+  const isEdit = Boolean(groupModalTargetId);
+  const url = isEdit ? `/api/groups/${groupModalTargetId}` : '/api/groups';
+  const method = isEdit ? 'PUT' : 'POST';
+
+  try {
+    const resp = await authFetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, description }),
+    });
+    const data = await resp.json();
+    if (resp.status === 401) {
+      closeGroupModal();
+      openAuthModal('login', data.detail || 'Session expired. Sign in to continue.');
+      return;
+    }
+    if (!resp.ok || !data.success) {
+      throw new Error(data.detail || 'Could not save group');
+    }
+    const savedGroup = data.group;
+    const afterTarget = groupModalAfterSaveTarget;
+    closeGroupModal();
+    await loadGroups();
+    if (afterTarget === 'evaluator' && savedGroup) {
+      populateEvaluatorGroupSelect(String(savedGroup.id));
+    } else if (!isEdit && savedGroup && !document.getElementById('tab-table').classList.contains('hidden')) {
+      activeGroupFilter = String(savedGroup.id);
+      renderGroupsBar();
+      loadPapers(document.getElementById('table-search-input')?.value.trim() || '');
+    } else {
+      loadPapers(document.getElementById('table-search-input')?.value.trim() || '');
+    }
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  } finally {
+    submitBtn.disabled = false;
+  }
+}
+
+function editActiveGroup() {
+  if (activeGroupFilter === 'all' || activeGroupFilter === 'ungrouped') return;
+  openGroupModal(Number(activeGroupFilter));
+}
+
+async function deleteActiveGroup() {
+  const activeGroup = groupsCache.find((g) => String(g.id) === String(activeGroupFilter));
+  if (!activeGroup) return;
+  if (!confirm(`Delete the "${activeGroup.name}" group? Any papers inside it will remain in your review table under Ungrouped.`)) {
+    return;
+  }
+  try {
+    const resp = await authFetch(`/api/groups/${activeGroup.id}`, { method: 'DELETE' });
+    const data = await resp.json();
+    if (resp.status === 401) {
+      openAuthModal('login', data.detail || 'Session expired. Please sign in.');
+      return;
+    }
+    if (!resp.ok || !data.success) {
+      throw new Error(data.detail || 'Failed to delete group');
+    }
+    activeGroupFilter = 'all';
+    await loadGroups();
+    await loadPapers(document.getElementById('table-search-input')?.value.trim() || '');
+  } catch (err) {
+    alert(`Failed to delete group: ${err.message}`);
+  }
+}
+
+async function assignPaperGroup(paperId, rawGroupId) {
+  if (!authState.token) {
+    openAuthModal('login', 'Sign in to organize papers into groups.');
+    return;
+  }
+  const groupId = rawGroupId ? Number(rawGroupId) : null;
+  try {
+    const resp = await authFetch(`/api/papers/${paperId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ group_id: groupId }),
+    });
+    const data = await resp.json();
+    if (resp.status === 401) {
+      openAuthModal('login', data.detail || 'Session expired. Please sign in.');
+      return;
+    }
+    if (!resp.ok || !data.success) {
+      throw new Error(data.detail || 'Failed to update paper group');
+    }
+    await loadGroups();
+    await loadPapers(document.getElementById('table-search-input')?.value.trim() || '');
+  } catch (err) {
+    alert(`Could not move paper: ${err.message}`);
+    loadPapers(document.getElementById('table-search-input')?.value.trim() || '');
+  }
+}
 
 async function loadPapers(search = '') {
   if (!authState.token) {
@@ -1469,7 +1949,15 @@ async function loadPapers(search = '') {
     return;
   }
   try {
-    const url = search ? `/api/papers?search=${encodeURIComponent(search)}` : '/api/papers';
+    const params = new URLSearchParams();
+    if (search) params.set('search', search);
+    if (activeGroupFilter === 'ungrouped') {
+      params.set('ungrouped', 'true');
+    } else if (activeGroupFilter !== 'all') {
+      params.set('group_id', activeGroupFilter);
+    }
+    const qs = params.toString();
+    const url = qs ? `/api/papers?${qs}` : '/api/papers';
     const resp = await authFetch(url);
     if (!resp.ok) {
       papersCache = [];
@@ -1492,12 +1980,21 @@ function renderLiteratureTable(papers) {
   const kSaved = document.getElementById('kpi-saved-papers');
   const homeSaved = document.getElementById('home-saved-papers');
 
-  countBadge.textContent = papers.length;
-  rowCount.textContent = `${papers.length} paper${papers.length === 1 ? '' : 's'}`;
-  lastSync.textContent = `Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-  if (kSaved) kSaved.textContent = papers.length.toLocaleString();
+  const totalCount = authState.token ? Math.max(groupCounts.total_count || 0, activeGroupFilter === 'all' ? papers.length : 0) : 0;
+  countBadge.textContent = totalCount;
+  if (kSaved) kSaved.textContent = totalCount.toLocaleString();
 
-  if (homeSaved) {
+  const activeGroup = groupsCache.find((g) => String(g.id) === String(activeGroupFilter));
+  if (activeGroup) {
+    rowCount.textContent = `${papers.length} paper${papers.length === 1 ? '' : 's'} in "${activeGroup.name}"`;
+  } else if (activeGroupFilter === 'ungrouped') {
+    rowCount.textContent = `${papers.length} ungrouped paper${papers.length === 1 ? '' : 's'}`;
+  } else {
+    rowCount.textContent = `${papers.length} paper${papers.length === 1 ? '' : 's'}`;
+  }
+  lastSync.textContent = `Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+
+  if (homeSaved && (activeGroupFilter === 'all' || !authState.token)) {
     if (!authState.token) {
       homeSaved.innerHTML = `
         <div class="text-center py-8 px-4 space-y-2.5">
@@ -1523,7 +2020,10 @@ function renderLiteratureTable(papers) {
             <div class="text-[13px] font-medium text-[#141314] leading-snug line-clamp-2">${escapeHtml(p.title)}</div>
             <div class="flex items-center justify-between gap-2 text-[11.5px] text-[#5c5c5c]">
               <span class="truncate">${escapeHtml(p.journal || 'Unknown venue')}${p.year ? ` · ${escapeHtml(p.year)}` : ''}</span>
-              <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 ${qCls}">${escapeHtml(q)}</span>
+              <div class="flex items-center gap-1.5 shrink-0">
+                ${p.group_name ? `<span class="neutral-pill !h-[20px] !px-2 !text-[10.5px] max-w-[110px] truncate">${escapeHtml(p.group_name)}</span>` : ''}
+                <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium ${qCls}">${escapeHtml(q)}</span>
+              </div>
             </div>
           </div>
         `;
@@ -1534,7 +2034,7 @@ function renderLiteratureTable(papers) {
   if (!authState.token) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="11" class="text-center py-14 text-[#5c5c5c] text-sm space-y-3">
+        <td colspan="12" class="text-center py-14 text-[#5c5c5c] text-sm space-y-3">
           <p class="font-medium text-[#141314]">Sign in to view and manage your Literature Review table</p>
           <div>
             <button type="button" onclick="openAuthModal('login')" class="btn-pill-primary !h-9 !px-5 !text-xs">Sign in / Create account</button>
@@ -1547,10 +2047,15 @@ function renderLiteratureTable(papers) {
   }
 
   if (papers.length === 0) {
+    const emptyTitle = activeGroup
+      ? `No papers in "${escapeHtml(activeGroup.name)}" yet`
+      : activeGroupFilter === 'ungrouped'
+        ? 'No ungrouped papers'
+        : 'No papers in the literature review table yet';
     tbody.innerHTML = `
       <tr>
-        <td colspan="11" class="text-center py-14 text-[#5c5c5c] text-sm">
-          <p class="font-medium text-[#141314]">No papers in the literature review table yet</p>
+        <td colspan="12" class="text-center py-14 text-[#5c5c5c] text-sm">
+          <p class="font-medium text-[#141314]">${emptyTitle}</p>
           <button type="button" onclick="switchTab('discover')" class="text-xs text-[#1e40af] hover:underline mt-2">Search and add research papers →</button>
         </td>
       </tr>
@@ -1571,6 +2076,11 @@ function renderLiteratureTable(papers) {
             <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium ${qColor}">${escapeHtml(quartile)}</span>
             <span class="text-[11px] text-[#5c5c5c] truncate max-w-[140px]">${escapeHtml(p.credibility_score || '')}</span>
           </div>
+        </td>
+        <td class="py-3.5 px-3.5">
+          <select class="group-inline-select" onchange="assignPaperGroup(${p.id}, this.value)" aria-label="Topic group for ${escapeAttr(p.title)}">
+            ${buildGroupOptionsHtml(p.group_id)}
+          </select>
         </td>
         <td class="py-3.5 px-3.5 text-[#454545] max-w-[160px]"><div class="line-clamp-2" title="${escapeHtml(p.author)}">${escapeHtml(p.author)}</div></td>
         <td class="py-3.5 px-3.5 max-w-[170px]"><div class="line-clamp-2 font-medium text-[#141314]" title="${escapeHtml(p.journal)}">${escapeHtml(p.journal)}</div></td>
@@ -1602,6 +2112,7 @@ function filterTable() {
     (p.title || '').toLowerCase().includes(query) ||
     (p.author || '').toLowerCase().includes(query) ||
     (p.journal || '').toLowerCase().includes(query) ||
+    (p.group_name || '').toLowerCase().includes(query) ||
     (p.methodology || '').toLowerCase().includes(query) ||
     (p.result || '').toLowerCase().includes(query) ||
     (p.relevance || '').toLowerCase().includes(query)
@@ -1621,6 +2132,12 @@ function viewPaperDetails(paperId) {
         <div><span class="text-[#5c5c5c]">Journal</span><div class="text-[#141314] font-medium mt-0.5">${escapeHtml(paper.journal || 'Unknown')}</div></div>
         <div><span class="text-[#5c5c5c]">Year</span><div class="text-[#141314] mt-0.5 tabular-nums">${escapeHtml(paper.year || '—')}</div></div>
         <div><span class="text-[#5c5c5c]">DOI</span><div class="mt-0.5 tabular-nums">${paper.doi ? `<a href="https://doi.org/${encodeURIComponent(paper.doi)}" target="_blank" rel="noopener noreferrer" class="text-[#1e40af] hover:underline">${escapeHtml(paper.doi)}</a>` : '<span class="text-[#5c5c5c]">N/A</span>'}</div></div>
+        <div class="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#e8e8ea]">
+          <span class="text-[#5c5c5c]">Research topic group</span>
+          <select class="group-inline-select" onchange="assignPaperGroup(${paper.id}, this.value)" aria-label="Change research topic group">
+            ${buildGroupOptionsHtml(paper.group_id)}
+          </select>
+        </div>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 tabular-nums">
@@ -1682,7 +2199,12 @@ async function deletePaperRow(paperId) {
       openAuthModal('login', res.detail || 'Session expired. Please sign in.');
       return;
     }
-    if (res.success) loadPapers();
+    if (res.success) {
+      await Promise.all([
+        loadGroups(),
+        loadPapers(document.getElementById('table-search-input')?.value.trim() || ''),
+      ]);
+    }
   } catch (err) {
     alert(`Failed to delete: ${err.message}`);
   }
@@ -1694,9 +2216,16 @@ async function exportData(fmt) {
     openAuthModal('login', 'Sign in to export your Literature Review.');
     return;
   }
+  const exportParams = new URLSearchParams();
+  if (activeGroupFilter === 'ungrouped') {
+    exportParams.set('ungrouped', 'true');
+  } else if (activeGroupFilter !== 'all') {
+    exportParams.set('group_id', activeGroupFilter);
+  }
   if (fmt === 'markdown') {
     try {
-      const r = await authFetch('/api/export/markdown');
+      const qs = exportParams.toString();
+      const r = await authFetch(qs ? `/api/export/markdown?${qs}` : '/api/export/markdown');
       if (r.status === 401) {
         openAuthModal('login', 'Session expired. Please sign in.');
         return;
@@ -1716,7 +2245,8 @@ async function exportData(fmt) {
       openAuthModal('login', data.detail || 'Session expired. Please sign in.');
       return;
     }
-    window.location.href = `/api/export/${fmt}?dt=${encodeURIComponent(data.download_token)}`;
+    exportParams.set('dt', data.download_token);
+    window.location.href = `/api/export/${fmt}?${exportParams.toString()}`;
   } catch (err) {
     alert('Failed to export file: ' + err.message);
   }

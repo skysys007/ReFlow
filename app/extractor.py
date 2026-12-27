@@ -1,176 +1,980 @@
 import io
-import re
 import json
-from pathlib import Path
+import re
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field
 from pypdf import PdfReader
-from PIL import Image
 
+from .academic_api import clean_doi, search_crossref, search_openalex_work
 from .config import load_config
-from .academic_api import search_crossref, search_openalex_work, clean_doi
 
-def extract_text_from_pdf(pdf_bytes: bytes) -> str:
+
+class EvidenceItem(BaseModel):
+    field: Literal["methodology", "result", "limitations", "relevance"]
+    quote: str
+    section: Optional[str] = None
+    page: Optional[int] = None
+
+
+class MethodologyDetails(BaseModel):
+    study_design: Optional[str] = None
+    dataset_and_source: Optional[str] = None
+    sample_size: Optional[str] = None
+    input_features: Optional[str] = None
+    preprocessing: Optional[str] = None
+    algorithms_or_methods: Optional[str] = None
+    training_and_validation: Optional[str] = None
+    evaluation_metrics: Optional[str] = None
+
+
+class StructuredExtraction(BaseModel):
+    source_scope: Literal["full_text", "abstract", "partial_text", "image_ocr", "metadata_only"]
+    extraction_method: Literal["gemini", "heuristic", "hybrid"]
+    page_count: Optional[int] = None
+    methodology_details: MethodologyDetails = Field(default_factory=MethodologyDetails)
+    methodology: str = ""
+    result: str = ""
+    limitations: str = ""
+    relevance: str = ""
+    evidence: list[EvidenceItem] = Field(default_factory=list)
+
+
+_SECTION_HEADING_MAP = {
+    "abstract": "abstract",
+    "summary": "abstract",
+    "background": "background",
+    "context": "background",
+    "introduction": "background",
+    "purpose": "aim",
+    "objective": "aim",
+    "objectives": "aim",
+    "aim": "aim",
+    "aims": "aim",
+    "method": "methods",
+    "methods": "methods",
+    "methodology": "methods",
+    "materials and methods": "methods",
+    "material and methods": "methods",
+    "patients and methods": "methods",
+    "subjects and methods": "methods",
+    "study design": "methods",
+    "design/methodology/approach": "methods",
+    "design": "methods",
+    "experimental": "methods",
+    "experimental setup": "methods",
+    "experimental procedures": "methods",
+    "data and methods": "methods",
+    "participants and methods": "methods",
+    "statistical analysis": "methods",
+    "result": "results",
+    "results": "results",
+    "finding": "results",
+    "findings": "results",
+    "main results": "results",
+    "outcomes": "results",
+    "limitation": "limitations",
+    "limitations": "limitations",
+    "strengths and limitations": "limitations",
+    "research limitations/implications": "limitations",
+    "discussion": "discussion",
+    "interpretation": "discussion",
+    "conclusion": "conclusion",
+    "conclusions": "conclusion",
+    "practical implications": "conclusion",
+    "implications": "conclusion",
+    "significance": "conclusion",
+    "originality/value": "conclusion",
+    "references": "ignore",
+    "bibliography": "ignore",
+    "acknowledgments": "ignore",
+    "acknowledgements": "ignore",
+    "funding": "ignore",
+    "conflict of interest": "ignore",
+    "conflicts of interest": "ignore",
+    "declarations": "ignore",
+    "ethics statement": "ignore",
+}
+
+_HEADING_NAMES_PATTERN = "|".join(
+    sorted((re.escape(k) for k in _SECTION_HEADING_MAP.keys()), key=len, reverse=True)
+)
+_INLINE_HEADING_RE = re.compile(
+    rf"(?:(?<=^)|(?<=[\n\r])|(?<=[.!?]\s))(?P<label>{_HEADING_NAMES_PATTERN})\s*[:\-]\s+",
+    re.IGNORECASE,
+)
+_STANDALONE_HEADING_RE = re.compile(
+    rf"^\s*(?:\d+(?:\.\d+)*\.?\s+)?(?P<label>{_HEADING_NAMES_PATTERN})\s*:?\s*$",
+    re.IGNORECASE,
+)
+
+# Outcome / measured result patterns (must NOT leak into methodology)
+_METRIC_WITH_VALUE_RE = re.compile(
+    r"(?:"
+    r"\b(?:accuracy|acc|auc|auroc|roc[\s\-]?auc|auprc|f1[\-\s]?score|f1|precision|recall|"
+    r"sensitivity|specificity|mae|rmse|mse|r2|r\^2|r²|bleu|rouge|map|ndcg|dice|iou|"
+    r"kappa|c[\-\s]?index|concordance|odds ratio|hazard ratio|risk ratio|effect size|"
+    r"correlation|pearson|spearman)\b"
+    r"\s*(?:of|was|were|is|are|reached|achieved|attained|exceeded|improved\s+to|[=:≈<>≤≥])?\s*"
+    r"[\(\[]?\s*(?:[=:]\s*)?\d+(?:\.\d+)?\s*%?"
+    r"|\(\s*(?:auc|auroc|f1|acc|accuracy|sensitivity|specificity|r2|hr|or|rr|p)\s*[=:<>≤≥]\s*[^)]{1,24}\)"
+    r"|\bp\s*[<≤=>]\s*0?\.\d+"
+    r"|\b95%\s*(?:ci|confidence interval)\b"
+    r")",
+    re.IGNORECASE,
+)
+_OUTCOME_VERB_RE = re.compile(
+    r"\b(?:achieved|attained|reached|yielded|obtained|outperformed|surpassed|"
+    r"emerged as the best|highest performance|superior predictive accuracy|"
+    r"reduced by|increased by|improved by|statistically significant|"
+    r"findings indicate|results show|results demonstrate|results reveal|"
+    r"evaluation of .* reveals|was significantly higher|was significantly lower|"
+    r"identified key predictors)\b",
+    re.IGNORECASE,
+)
+_METRIC_DEF_CUE_RE = re.compile(
+    r"\b(?:assessed using|evaluated using|evaluated with|measured using|measured by|"
+    r"evaluated in terms of|evaluation metrics|performance metrics|primary outcome|"
+    r"secondary outcome|endpoints? (?:were|included)|assessed via|quantified using)\b",
+    re.IGNORECASE,
+)
+_AIM_START_RE = re.compile(
+    r"^\s*(?:(?:this|the) (?:study|paper|work|article|research) (?:aims?|seeks?|investigates?|examines?|explores?|evaluates?|focuses?)|"
+    r"the (?:aim|objective|purpose|goal) of (?:this|the) (?:study|paper|research)|"
+    r"we (?:aim(?:ed)?|seek|sought|investigate[d]?|examine[d]?) to|"
+    r"here,?\s+we (?:investigate|examine|explore))\b",
+    re.IGNORECASE,
+)
+_LIMITATION_RE = re.compile(
+    r"\b(?:limitation|limitations|drawback|shortcoming|weakness|caveat|small sample|"
+    r"single[\-\s]center|retrospective nature|generalizability|selection bias|recall bias|"
+    r"information bias|unmeasured confounding|missing data|cannot establish causality|"
+    r"causal inference|low[\-\s]resource setting|"
+    r"requires? (?:further|external|prospective) validation|cautious interpretation|"
+    r"underpowered|heterogeneity across studies)\b",
+    re.IGNORECASE,
+)
+_STRONG_LIMITATION_RE = re.compile(
+    r"\b(?:limitation|limitations|drawback|shortcoming|weakness|caveat|small sample|"
+    r"single[\-\s]center|retrospective nature|selection bias|recall bias|"
+    r"cannot establish causality|requires? (?:further|external|prospective) validation|"
+    r"underpowered)\b",
+    re.IGNORECASE,
+)
+_RELEVANCE_RE = re.compile(
+    r"\b(?:offers? a (?:valuable|promising|generalizable|practical|scalable)|"
+    r"provides? insights?|implications for|contributes? to|clinical (?:utility|practice|screening)|"
+    r"policy implications|broader (?:risk )?screening|valuable for|supports? clinical decision|"
+    r"in conclusion|conclude that|significance|practical application)\b",
+    re.IGNORECASE,
+)
+
+# Methodology slot patterns across disciplines (not ML-only)
+_STUDY_DESIGN_RE = re.compile(
+    r"\b(?:randomized controlled trial|randomised controlled trial|double[\-\s]blind|"
+    r"single[\-\s]blind|placebo[\-\s]controlled|cohort study|retrospective(?:ly)?|"
+    r"prospective(?:ly)?|cross[\-\s]sectional|case[\-\s]control|quasi[\-\s]experimental|"
+    r"difference[\-\s]in[\-\s]differences|systematic review|meta[\-\s]analysis|prisma|"
+    r"longitudinal|mixed[\-\s]methods?|qualitative (?:study|design|analysis)|"
+    r"ethnograph(?:y|ic)|case study|observational study|ablation study|"
+    r"comparative (?:study|evaluation|analysis)|two primary model variations were compared|"
+    r"in vitro|in vivo|simulation study|factorial design|crossover trial)\b",
+    re.IGNORECASE,
+)
+_DATASET_SOURCE_RE = re.compile(
+    r"(?:"
+    r"\b(?:data from|dataset from|records from|obtained from|extracted from|retrieved from|"
+    r"collected from|drawn from|sourced from|databases? searched|searched)\s+(?P<source>[^.;]{3,80}?)(?=\s+(?:were|was|are|is|to|and\s+(?:filtered|preprocessed|analyzed|analysed))|[.;,]|$)"
+    r"|\b(?P<named>uk biobank|mimic[\-\s]?(?:iii|iv)|nhanes|seer|pubmed|medline|scopus|"
+    r"web of science|embase|cochrane|imagenet|cifar|satusehat[^,.;]*)\b"
+    r")",
+    re.IGNORECASE,
+)
+_SAMPLE_SIZE_RE = re.compile(
+    r"\b(?:"
+    r"\d+(?:[.,]\d+)?\s*(?:million|thousand|billion)?\s+"
+    r"(?:adult\s+health\s+records|health\s+records|electronic\s+health\s+records|patients|"
+    r"participants|subjects|individuals|respondents|adults|children|samples|specimens|"
+    r"records|studies|articles|trials|hospitals|centers|centres|clinics|counties|"
+    r"interviews|images|scans|observations|cases|controls|documents)"
+    r"|n\s*=\s*\d+(?:,\d{3})*"
+    r")\b",
+    re.IGNORECASE,
+)
+_FEATURES_RE = re.compile(
+    r"\b(?:features?|predictors?|variables?|covariates?|biomarkers?|demographics?|"
+    r"incorporating [^.;,]{3,60}|excluding [^.;,]{3,60}|inputs?|exposures?|"
+    r"anthropometric|clinical|lifestyle|socioeconomic|imaging|electrocardiogram|genomic)\b",
+    re.IGNORECASE,
+)
+_PREPROCESSING_RE = re.compile(
+    r"\b(?:preprocess(?:ed|ing)|filtered|cleaning|cleaned|imput(?:ed|ation)|"
+    r"normaliz(?:ed|ation)|standardiz(?:ed|ation)|smote|oversampl(?:ed|ing)|"
+    r"undersampl(?:ed|ing)|resampl(?:ed|ing)|tokeniz(?:ed|ation)|"
+    r"feature selection|dimensionality reduction|outlier removal|artifact removal|"
+    r"bandpass|missing[\-\s]value|encoded|one[\-\s]hot)\b",
+    re.IGNORECASE,
+)
+_ALGORITHMS_METHODS_RE = re.compile(
+    r"\b(?:xgboost|lightgbm|catboost|random forest|logistic regression|linear regression|"
+    r"support vector machine|svm|neural network|deep learning|convolutional|cnn|lstm|"
+    r"transformer|bert|gpt|decision tree|gradient boosting|naive bayes|k[\-\s]nearest|"
+    r"cox proportional hazards|kaplan[\-\s]meier|anova|manova|t[\-\s]test|chi[\-\s]square|"
+    r"mixed[\-\s]effects|propensity score|panel regression|instrumental variable|"
+    r"shap(?:ley)? analysis|lime|pca|principal component|clustering|k[\-\s]means|"
+    r"random[\-\s]effects meta[\-\s]analysis|thematic analysis|thematic coding|"
+    r"grounded theory|content analysis|semi[\-\s]structured interviews?|focus groups?|"
+    r"archival analysis|textual analysis|spectroscopy|chromatography|x[\-\s]ray diffraction|xrd|"
+    r"scanning electron microscopy|sem|pcr|rt[\-\s]pcr|elisa|western blot|flow cytometry|"
+    r"mri|fmri|finite element|molecular dynamics|density functional theory|dft)\b",
+    re.IGNORECASE,
+)
+_VALIDATION_RE = re.compile(
+    r"\b(?:\d+[\-\s]fold cross[\-\s]validation|k[\-\s]fold|cross[\-\s]validation|"
+    r"train[\-\s]?test split|training and (?:test|validation)|external validation|"
+    r"internal validation|hold[\-\s]?out|stratified split|bootstrapp?(?:ing|ed)?|"
+    r"leave[\-\s]one[\-\s]out|hyperparameter tuning|grid search|bayesian optimization|"
+    r"sensitivity analysis|triangulation|inter[\-\s]rater reliability|member checking)\b",
+    re.IGNORECASE,
+)
+_METRICS_NAMES_RE = re.compile(
+    r"\b(?:area under the (?:receiver operating characteristic )?curve|roc[\-\s]?auc|auc|"
+    r"auprc|sensitivity|specificity|accuracy|f1[\-\s]?score|precision|recall|"
+    r"rmse|mae|mse|r[\-\s]?squared|r²|c[\-\s]?index|cohen'?s kappa|i²|"
+    r"hazard ratio|odds ratio|bleu|rouge|perplexity|dice similarity|iou|"
+    r"positive predictive value|negative predictive value|calibration|brier score)\b",
+    re.IGNORECASE,
+)
+
+_GENERIC_METHODOLOGY_CUES = re.compile(
+    r"\b(?:we propose|we developed|we develop|we used|we use|we applied|we apply|"
+    r"we conducted|we performed|we implemented|we trained|we evaluated|assessed using|"
+    r"measured using|was conducted|were analyzed|were analysed|were collected|"
+    r"selected for (?:further|in[\-\s]depth)|to mitigate (?:potential )?bias|"
+    r"protocol|methodology|method|framework|architecture|pipeline|experiment(?:al)?)\b",
+    re.IGNORECASE,
+)
+
+
+def extract_pdf_pages(pdf_bytes: bytes, max_pages: int = 40) -> list[dict]:
+    """Extracts text per page (1-indexed) from a PDF up to max_pages."""
     try:
         reader = PdfReader(io.BytesIO(pdf_bytes))
-        extracted = []
-        # Extract first 3 pages (usually contains title, authors, abstract, methodology)
-        for i in range(min(len(reader.pages), 3)):
-            extracted.append(reader.pages[i].extract_text() or "")
-        return "\n\n".join(extracted)
+        pages = []
+        for idx, page in enumerate(reader.pages[:max_pages]):
+            page_text = (page.extract_text() or "").strip()
+            if page_text:
+                pages.append({"page": idx + 1, "text": page_text})
+        return pages
     except Exception as e:
         print("PDF extraction error:", e)
-        return ""
+        return []
 
-def heuristic_extract_sections(text: str, abstract: str = "") -> dict:
+
+def extract_text_from_pdf(pdf_bytes: bytes) -> str:
+    pages = extract_pdf_pages(pdf_bytes)
+    return "\n\n".join(p["text"] for p in pages)
+
+
+def _split_sentences(text: str) -> list[str]:
+    if not text:
+        return []
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    if not cleaned:
+        return []
+
+    # Protect common academic abbreviations and decimal numbers from sentence splitting
+    protected = cleaned
+    placeholders = {}
+
+    def _protect(pattern: str, src: str) -> str:
+        def _repl(m):
+            key = f"__PROT_{len(placeholders)}__"
+            placeholders[key] = m.group(0)
+            return key
+        return re.sub(pattern, _repl, src)
+
+    protected = _protect(r"\b(?:et al|e\.g|i\.e|vs|Dr|Prof|Fig|Eq|Ref|Tab|No|Vol|approx)\.", protected)
+    protected = _protect(r"\b[A-Z]\.", protected)
+    protected = _protect(r"\d+\.\d+", protected)
+
+    raw_parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9(\[\"])", protected)
+    sentences = []
+    for part in raw_parts:
+        restored = part
+        for k, v in placeholders.items():
+            restored = restored.replace(k, v)
+        restored = restored.strip()
+        if len(restored) >= 4:
+            sentences.append(restored)
+    return sentences
+
+
+def _parse_segments(text: str, pages: Optional[list[dict]] = None, default_section: str = "Abstract") -> list[dict]:
+    """Splits document into {section, category, page, text} segments."""
+    segments = []
+    blocks = pages if pages else [{"page": None, "text": text or ""}]
+
+    current_section = default_section
+    current_cat = _SECTION_HEADING_MAP.get(default_section.lower(), "unknown")
+
+    for block in blocks:
+        page_num = block.get("page")
+        raw_text = (block.get("text") or "").strip()
+        if not raw_text:
+            continue
+
+        # Check for standalone line headings (common in PDFs & structured pastes)
+        lines = raw_text.splitlines()
+        chunk_lines = []
+
+        def _flush_chunk(buf: list[str], sec: str, cat: str, pg: Optional[int]):
+            joined = " ".join(line.strip() for line in buf if line.strip()).strip()
+            if not joined or cat == "ignore":
+                return
+            # Also split any inline structured headings like "Methods: ... Results: ..."
+            matches = list(_INLINE_HEADING_RE.finditer(joined))
+            if not matches:
+                segments.append({"section": sec, "category": cat, "page": pg, "text": joined})
+                return
+            pos = 0
+            if matches[0].start() > 0:
+                prefix = joined[:matches[0].start()].strip()
+                if prefix:
+                    segments.append({"section": sec, "category": cat, "page": pg, "text": prefix})
+            for idx, m in enumerate(matches):
+                lbl = m.group("label").strip()
+                end = matches[idx + 1].start() if idx + 1 < len(matches) else len(joined)
+                body = joined[m.end():end].strip()
+                lbl_cat = _SECTION_HEADING_MAP.get(lbl.lower(), cat)
+                if body and lbl_cat != "ignore":
+                    segments.append({"section": lbl.title(), "category": lbl_cat, "page": pg, "text": body})
+
+        for line in lines:
+            m_head = _STANDALONE_HEADING_RE.match(line)
+            if m_head:
+                _flush_chunk(chunk_lines, current_section, current_cat, page_num)
+                chunk_lines = []
+                lbl = m_head.group("label").strip()
+                current_section = lbl.title()
+                current_cat = _SECTION_HEADING_MAP.get(lbl.lower(), "unknown")
+            else:
+                chunk_lines.append(line)
+        _flush_chunk(chunk_lines, current_section, current_cat, page_num)
+
+    return segments
+
+
+def _contains_measured_outcome(sentence: str) -> bool:
+    if not sentence:
+        return False
+    if _METRIC_WITH_VALUE_RE.search(sentence):
+        return True
+    if _OUTCOME_VERB_RE.search(sentence) and not _METRIC_DEF_CUE_RE.search(sentence):
+        return True
+    return False
+
+
+def _is_metric_definition_sentence(sentence: str) -> bool:
+    return bool(_METRIC_DEF_CUE_RE.search(sentence) and not _METRIC_WITH_VALUE_RE.search(sentence))
+
+
+def _extract_method_clauses_from_mixed_sentence(sentence: str) -> list[str]:
+    """Pulls explicit analytical method names from a sentence that also reports outcomes."""
+    found = []
+    for m in _ALGORITHMS_METHODS_RE.finditer(sentence):
+        token = m.group(0).strip()
+        if token.lower() not in {f.lower() for f in found}:
+            found.append(token)
+    return found
+
+
+def _dedupe_join(items: list[str], sep: str = " ") -> str:
+    seen = set()
+    out = []
+    for item in items:
+        s = item.strip()
+        if not s:
+            continue
+        norm = re.sub(r"\s+", " ", s.lower())
+        if norm in seen:
+            continue
+        seen.add(norm)
+        out.append(s)
+    return sep.join(out)
+
+
+def _strip_outcomes_from_methodology(methodology_text: str) -> tuple[str, list[str]]:
+    """Removes sentences containing measured accuracy/AUC/F1/p-values from methodology."""
+    if not methodology_text:
+        return "", []
+    kept = []
+    moved_outcomes = []
+    for sent in _split_sentences(methodology_text):
+        if _contains_measured_outcome(sent):
+            moved_outcomes.append(sent)
+        else:
+            kept.append(sent)
+    return _dedupe_join(kept), moved_outcomes
+
+
+def _collect_slot_matches(segments: list[dict]) -> tuple[MethodologyDetails, dict, list[EvidenceItem]]:
+    """Extracts structured methodology slots, categorized sentences, and supporting evidence."""
+    details = MethodologyDetails()
+    slot_values: dict[str, list[str]] = {
+        "study_design": [],
+        "dataset_and_source": [],
+        "sample_size": [],
+        "input_features": [],
+        "preprocessing": [],
+        "algorithms_or_methods": [],
+        "training_and_validation": [],
+        "evaluation_metrics": [],
+    }
+    categorized = {
+        "aim": [],
+        "methods": [],
+        "results": [],
+        "limitations": [],
+        "relevance": [],
+    }
+    evidence: list[EvidenceItem] = []
+
+    def _add_evidence(field: str, sent: str, sec: Optional[str], pg: Optional[int]):
+        if len(evidence) >= 16:
+            return
+        if any(e.field == field and e.quote == sent for e in evidence):
+            return
+        evidence.append(EvidenceItem(field=field, quote=sent, section=sec, page=pg))
+
+    for seg in segments:
+        sec = seg["section"]
+        cat = seg["category"]
+        pg = seg["page"]
+        for sent in _split_sentences(seg["text"]):
+            is_aim = bool(_AIM_START_RE.match(sent))
+            is_limit = bool(_LIMITATION_RE.search(sent) or cat == "limitations")
+            has_outcome = _contains_measured_outcome(sent)
+            is_metric_def = _is_metric_definition_sentence(sent)
+            is_rel = bool(_RELEVANCE_RE.search(sent) or cat == "conclusion")
+
+            has_method_signal = any([
+                _STUDY_DESIGN_RE.search(sent),
+                _DATASET_SOURCE_RE.search(sent),
+                _SAMPLE_SIZE_RE.search(sent),
+                _PREPROCESSING_RE.search(sent),
+                _ALGORITHMS_METHODS_RE.search(sent),
+                _VALIDATION_RE.search(sent),
+                is_metric_def,
+                _GENERIC_METHODOLOGY_CUES.search(sent),
+            ])
+
+            # 1. Classify sentence cleanly (strictly separate measured outcomes from methodology)
+            if (is_limit and not is_rel and not is_aim) or _STRONG_LIMITATION_RE.search(sent) or cat == "limitations":
+                categorized["limitations"].append(sent)
+                _add_evidence("limitations", sent, sec, pg)
+            elif has_outcome:
+                categorized["results"].append(sent)
+                _add_evidence("result", sent, sec, pg)
+                # Preserve explicit analytical method names (e.g., SHAP analysis) into slot without outcome text
+                for method_tok in _extract_method_clauses_from_mixed_sentence(sent):
+                    slot_values["algorithms_or_methods"].append(method_tok)
+            elif cat == "results" and not has_method_signal:
+                categorized["results"].append(sent)
+                _add_evidence("result", sent, sec, pg)
+            elif is_aim and not has_method_signal:
+                categorized["aim"].append(sent)
+                if is_limit:
+                    categorized["limitations"].append(sent)
+                    _add_evidence("limitations", sent, sec, pg)
+            elif (cat == "methods" or has_method_signal) and not is_rel:
+                categorized["methods"].append(sent)
+                _add_evidence("methodology", sent, sec, pg)
+            elif is_rel:
+                categorized["relevance"].append(sent)
+                _add_evidence("relevance", sent, sec, pg)
+            elif cat == "background" and is_aim:
+                categorized["aim"].append(sent)
+
+            # 2. Populate explicit methodology sub-slots ONLY from non-outcome method/sample/data sentences
+            if (not has_outcome or is_metric_def) and not is_aim:
+                if _STUDY_DESIGN_RE.search(sent):
+                    slot_values["study_design"].append(sent)
+                m_ds = _DATASET_SOURCE_RE.search(sent)
+                if m_ds:
+                    ds_val = (m_ds.groupdict().get("source") or m_ds.groupdict().get("named") or m_ds.group(0)).strip(" .,:;")
+                    if ds_val:
+                        slot_values["dataset_and_source"].append(ds_val)
+                for m_ss in _SAMPLE_SIZE_RE.finditer(sent):
+                    slot_values["sample_size"].append(m_ss.group(0).strip())
+                if _FEATURES_RE.search(sent) and not is_rel:
+                    slot_values["input_features"].append(sent)
+                if _PREPROCESSING_RE.search(sent):
+                    slot_values["preprocessing"].append(sent)
+                for m_alg in _ALGORITHMS_METHODS_RE.finditer(sent):
+                    slot_values["algorithms_or_methods"].append(m_alg.group(0).strip())
+                if _VALIDATION_RE.search(sent):
+                    slot_values["training_and_validation"].append(sent)
+                if is_metric_def or (_METRICS_NAMES_RE.search(sent) and not has_outcome):
+                    for m_met in _METRICS_NAMES_RE.finditer(sent):
+                        slot_values["evaluation_metrics"].append(m_met.group(0).strip())
+
+    def _summarize_slot(key: str, max_items: int = 3, sep: str = "; ") -> Optional[str]:
+        vals = slot_values[key]
+        if not vals:
+            return None
+        deduped = []
+        seen = set()
+        for v in vals:
+            norm = re.sub(r"\s+", " ", v.lower().strip())
+            if norm not in seen:
+                seen.add(norm)
+                deduped.append(v.strip())
+        return sep.join(deduped[:max_items])
+
+    details = MethodologyDetails(
+        study_design=_summarize_slot("study_design", max_items=2, sep=" "),
+        dataset_and_source=_summarize_slot("dataset_and_source", max_items=2),
+        sample_size=_summarize_slot("sample_size", max_items=3),
+        input_features=_summarize_slot("input_features", max_items=2, sep=" "),
+        preprocessing=_summarize_slot("preprocessing", max_items=2, sep=" "),
+        algorithms_or_methods=_summarize_slot("algorithms_or_methods", max_items=8, sep=", "),
+        training_and_validation=_summarize_slot("training_and_validation", max_items=2, sep=" "),
+        evaluation_metrics=_summarize_slot("evaluation_metrics", max_items=6, sep=", "),
+    )
+    return details, categorized, evidence
+
+
+def validate_and_clean_extraction(
+    extraction: StructuredExtraction,
+    topic: str = "",
+    field: str = "",
+) -> StructuredExtraction:
     """
-    Intelligently extracts Methodology, Result, Limitations, and Relevance from paper text/abstract
-    when AI API is unavailable.
+    Validates schema fields and enforces separation between methodology and measured outcomes.
+    Strips any accuracy/AUC/F1/measured-outcome sentences out of methodology and moves them to result.
     """
-    full_text = f"{abstract}\n\n{text}".strip()
-    sentences = re.split(r'(?<=[.!?])\s+', full_text)
-    
-    methodology_cues = ["we propose", "methodology", "method", "architecture", "framework", "we use", "we develop", "trained on", "dataset", "algorithm", "approach", "we introduce", "designed"]
-    result_cues = ["we achieve", "results show", "demonstrates", "outperforms", "state-of-the-art", "accuracy", "bleu", "f1-score", "improved by", "findings indicate", "exhibits", "evaluated on"]
-    limitation_cues = ["however", "limitation", "drawback", "remains challenging", "future work", "computational cost", "constrained", "small sample", "generalizability"]
-    
-    meth_sentences = []
-    res_sentences = []
-    lim_sentences = []
-    
-    for s in sentences:
-        s_lower = s.lower()
-        if any(c in s_lower for c in methodology_cues) and len(meth_sentences) < 3:
-            meth_sentences.append(s.strip())
-        elif any(c in s_lower for c in result_cues) and len(res_sentences) < 3:
-            res_sentences.append(s.strip())
-        elif any(c in s_lower for c in limitation_cues) and len(lim_sentences) < 2:
-            lim_sentences.append(s.strip())
-            
-    methodology = " ".join(meth_sentences) if meth_sentences else "Experimental framework and computational methodology detailed in the manuscript."
-    result = " ".join(res_sentences) if res_sentences else "Demonstrated performance gains and empirical validation on standard benchmarks."
-    limitations = " ".join(lim_sentences) if lim_sentences else "Evaluation scope constrained to tested benchmark datasets; requires domain generalization."
-    relevance = "Relevant for methodological benchmarking and literature review comparison."
-    
+    cleaned_methodology, moved_outcomes = _strip_outcomes_from_methodology(extraction.methodology)
+
+    # Also sanitize methodology_details slots against measured outcomes
+    details_dict = extraction.methodology_details.model_dump()
+    for slot_key, slot_val in list(details_dict.items()):
+        if not slot_val:
+            details_dict[slot_key] = None
+            continue
+        if slot_key != "evaluation_metrics" and _METRIC_WITH_VALUE_RE.search(slot_val):
+            cleaned_slot, _ = _strip_outcomes_from_methodology(slot_val)
+            details_dict[slot_key] = cleaned_slot or None
+        else:
+            details_dict[slot_key] = str(slot_val).strip() or None
+
+    cleaned_details = MethodologyDetails(**details_dict)
+
+    result_parts = [s for s in _split_sentences(extraction.result)] if extraction.result else []
+    for moved in moved_outcomes:
+        if moved not in result_parts:
+            result_parts.append(moved)
+    cleaned_result = _dedupe_join(result_parts)
+
+    # Filter out generic fabricated boilerplate if somehow injected
+    scope_label = {
+        "full_text": "full text",
+        "abstract": "abstract",
+        "partial_text": "provided text",
+        "image_ocr": "screenshot OCR",
+        "metadata_only": "provided metadata",
+    }.get(extraction.source_scope, "provided text")
+
+    if not cleaned_methodology:
+        cleaned_methodology = f"No explicit methodology details stated in the provided {scope_label}."
+    if not cleaned_result:
+        cleaned_result = f"No explicit empirical results stated in the provided {scope_label}."
+
+    cleaned_limitations = (extraction.limitations or "").strip()
+    if not cleaned_limitations:
+        cleaned_limitations = f"No explicit limitations stated in the provided {scope_label}."
+
+    cleaned_relevance = (extraction.relevance or "").strip()
+    if not cleaned_relevance:
+        if topic or field:
+            cleaned_relevance = f"Addresses {topic or field}" + (f" ({field})" if topic and field and topic.lower() != field.lower() else "") + "."
+        else:
+            cleaned_relevance = f"No explicit broader implications stated in the provided {scope_label}."
+
+    # Keep only evidence items whose quote isn't empty and doesn't place a measured outcome under methodology
+    cleaned_evidence = []
+    for ev in extraction.evidence:
+        q = (ev.quote or "").strip()
+        if not q:
+            continue
+        if ev.field == "methodology" and _contains_measured_outcome(q):
+            cleaned_evidence.append(EvidenceItem(field="result", quote=q, section=ev.section, page=ev.page))
+        else:
+            cleaned_evidence.append(ev)
+
+    return StructuredExtraction(
+        source_scope=extraction.source_scope,
+        extraction_method=extraction.extraction_method,
+        page_count=extraction.page_count,
+        methodology_details=cleaned_details,
+        methodology=cleaned_methodology,
+        result=cleaned_result,
+        limitations=cleaned_limitations,
+        relevance=cleaned_relevance,
+        evidence=cleaned_evidence,
+    )
+
+
+def heuristic_extract_sections(
+    text: str,
+    abstract: str = "",
+    pages: Optional[list[dict]] = None,
+    source_scope: Optional[str] = None,
+    topic: str = "",
+    field: str = "",
+) -> dict:
+    """
+    Structured, multi-discipline heuristic extraction from full text or abstract.
+    Never invents missing methodology slots and strictly separates outcomes from methods.
+    """
+    if pages:
+        segments = _parse_segments("", pages=pages, default_section="Body")
+        inferred_scope = source_scope or ("full_text" if len(pages) >= 2 else "partial_text")
+        page_count = len(pages)
+    else:
+        combined = "\n\n".join(part for part in (abstract, text) if part and part.strip()).strip()
+        if not combined:
+            structured = validate_and_clean_extraction(
+                StructuredExtraction(
+                    source_scope="metadata_only",
+                    extraction_method="heuristic",
+                ),
+                topic=topic,
+                field=field,
+            )
+            return {
+                "methodology": structured.methodology,
+                "result": structured.result,
+                "limitations": structured.limitations,
+                "relevance": structured.relevance,
+                "extraction_details": structured.model_dump(),
+            }
+        has_body_headings = bool(
+            re.search(r"(?:^|\n)\s*(?:\d+\.?\s+)?(?:methods|methodology|materials and methods|results|discussion)\s*[:\n]", combined, re.IGNORECASE)
+            and len(combined) > 2500
+        )
+        inferred_scope = source_scope or ("full_text" if has_body_headings else "abstract")
+        segments = _parse_segments(combined, pages=None, default_section="Abstract" if inferred_scope == "abstract" else "Body")
+        page_count = None
+
+    details, categorized, evidence = _collect_slot_matches(segments)
+
+    meth_sentences = list(categorized["methods"])
+    # If methods sentences missed an explicit algorithm found in a mixed sentence (like SHAP), append a concise factual note
+    if details.algorithms_or_methods:
+        for alg in [a.strip() for a in details.algorithms_or_methods.split(",") if a.strip()]:
+            if alg.lower() == "shap analysis" and not any("shap" in m.lower() for m in meth_sentences):
+                meth_sentences.append("SHAP analysis was conducted.")
+
+    methodology_raw = _dedupe_join(meth_sentences[:6])
+    result_raw = _dedupe_join(categorized["results"][:6])
+    limitations_raw = _dedupe_join(categorized["limitations"][:4])
+
+    relevance_parts = list(categorized["relevance"][:3])
+    if not relevance_parts and categorized["aim"]:
+        relevance_parts.append(categorized["aim"][0])
+    relevance_raw = _dedupe_join(relevance_parts)
+
+    structured = validate_and_clean_extraction(
+        StructuredExtraction(
+            source_scope=inferred_scope,
+            extraction_method="heuristic",
+            page_count=page_count,
+            methodology_details=details,
+            methodology=methodology_raw,
+            result=result_raw,
+            limitations=limitations_raw,
+            relevance=relevance_raw,
+            evidence=evidence,
+        ),
+        topic=topic,
+        field=field,
+    )
+
     return {
-        "methodology": methodology,
-        "result": result,
-        "limitations": limitations,
-        "relevance": relevance
+        "methodology": structured.methodology,
+        "result": structured.result,
+        "limitations": structured.limitations,
+        "relevance": structured.relevance,
+        "extraction_details": structured.model_dump(),
     }
 
-def ai_extract_with_gemini(text: str, image_bytes: bytes = None, mime_type: str = "image/png") -> dict:
+
+def ai_extract_with_gemini(
+    text: str,
+    image_bytes: bytes = None,
+    mime_type: str = "image/png",
+    source_scope: str = "abstract",
+) -> dict:
     cfg = load_config()
     api_key = cfg.get("gemini_api_key", "").strip()
     if not api_key:
         return {}
-    
+
     try:
         from google import genai
         from google.genai import types
-        
+
         client = genai.Client(api_key=api_key)
-        
-        prompt = """
-        You are a research literature review assistant. Analyze the provided research paper (from text, abstract, or image screenshot).
-        Extract and return a valid JSON object matching the exact schema below:
-        {
-            "title": "Exact Title of the Paper",
-            "author": "Key authors formatted as 'Author 1, Author 2 et al.'",
-            "journal": "Full name of the publication venue / journal / conference",
-            "year": "Publication year (4 digits)",
-            "doi": "DOI identifier (e.g. 10.xxxx/xxxx) if visible",
-            "methodology": "Concise summary (2-3 sentences) of the primary methodology, architecture, or experimental setup",
-            "result": "Concise summary (2-3 sentences) of key quantitative/qualitative findings and metrics achieved",
-            "limitations": "Stated or observed limitations, constraints, or assumptions",
-            "relevance": "Key scientific contribution and relevance to the research field"
-        }
-        Return ONLY pure valid JSON, no markdown code block fences.
-        """
-        
+
+        prompt = f"""
+You are a rigorous academic literature review extraction assistant.
+Analyze ONLY the explicitly provided source material (text, abstract, full-text pages, or screenshot).
+Source scope hint: "{source_scope}".
+
+Rules:
+1. Clearly separate methodology, results, limitations, and relevance.
+2. Do NOT assume this is a machine learning paper. Adapt faithfully to any discipline (clinical trials, epidemiology, qualitative/social sciences, physics/chemistry, engineering, humanities, systematic reviews, etc.).
+3. NEVER invent or infer missing methodological details. Set any unstated sub-field in "methodology_details" to null.
+4. CRITICAL: Do NOT include achieved accuracy, AUC, F1-score, sensitivity/specificity numbers, p-values, effect sizes, or measured outcomes in "methodology" or "methodology_details". Those belong strictly in "result". Evaluation metric NAMES (without numbers) belong in "evaluation_metrics" / "methodology".
+5. Prefer explicitly stated facts and include verbatim supporting quotes with section/page references where available.
+
+Return ONLY pure valid JSON (no markdown code fences) matching this exact schema:
+{{
+  "title": "Exact paper title or null",
+  "author": "Authors formatted as 'Author 1, Author 2 et al.' or null",
+  "journal": "Publication venue / journal / conference or null",
+  "year": "4-digit publication year or null",
+  "doi": "DOI (e.g. 10.xxxx/xxxx) or null",
+  "source_scope": "full_text | abstract | partial_text | image_ocr",
+  "methodology_details": {{
+    "study_design": "Explicitly stated study design or null",
+    "dataset_and_source": "Explicitly stated dataset or data source or null",
+    "sample_size": "Explicitly stated sample size / N or null",
+    "input_features": "Explicitly stated input features / variables / exposures or null",
+    "preprocessing": "Explicitly stated preprocessing / data cleaning techniques or null",
+    "algorithms_or_methods": "Explicitly stated algorithms, statistical models, or experimental/qualitative methods or null",
+    "training_and_validation": "Explicitly stated training, splitting, validation, or calibration procedures or null",
+    "evaluation_metrics": "Explicitly stated metric names or endpoints (NO measured numeric outcomes) or null"
+  }},
+  "methodology": "Concise factual summary of methods/design/data/metrics ONLY (no achieved accuracy/AUC/F1/measured outcomes)",
+  "result": "Concise factual summary of measured outcomes, quantitative metrics achieved, and empirical findings",
+  "limitations": "Explicitly stated limitations/constraints, or '' if none stated",
+  "relevance": "Stated contribution, clinical/practical/scientific significance, or implications",
+  "evidence": [
+    {{
+      "field": "methodology | result | limitations | relevance",
+      "quote": "Verbatim supporting sentence/passage from the source",
+      "section": "Section heading if known (e.g. Abstract, Methods, Results, Discussion) or null",
+      "page": 1
+    }}
+  ]
+}}
+"""
+
         contents = []
         if image_bytes:
             contents.append(types.Part.from_bytes(data=image_bytes, mime_type=mime_type))
         if text:
-            contents.append(text)
+            contents.append(text[:45000])
         contents.append(prompt)
-        
+
         response = client.models.generate_content(
             model="gemini-2.5-flash",
-            contents=contents
+            contents=contents,
         )
-        
-        resp_text = response.text.strip()
+
+        resp_text = (response.text or "").strip()
         if resp_text.startswith("```"):
             resp_text = re.sub(r"^```[a-zA-Z]*\n", "", resp_text)
             resp_text = re.sub(r"\n```$", "", resp_text)
-        
+
         return json.loads(resp_text)
     except Exception as e:
         print("Gemini extraction error:", e)
         return {}
+
+
+def _build_validated_from_ai(
+    ai_result: dict,
+    fallback_heuristic: dict,
+    source_scope: str,
+    page_count: Optional[int],
+    topic: str = "",
+    field: str = "",
+) -> dict:
+    raw_details = ai_result.get("methodology_details") or {}
+    if not isinstance(raw_details, dict):
+        raw_details = {}
+
+    details = MethodologyDetails(
+        study_design=raw_details.get("study_design"),
+        dataset_and_source=raw_details.get("dataset_and_source"),
+        sample_size=raw_details.get("sample_size"),
+        input_features=raw_details.get("input_features"),
+        preprocessing=raw_details.get("preprocessing"),
+        algorithms_or_methods=raw_details.get("algorithms_or_methods"),
+        training_and_validation=raw_details.get("training_and_validation"),
+        evaluation_metrics=raw_details.get("evaluation_metrics"),
+    )
+
+    evidence_items = []
+    for raw_ev in ai_result.get("evidence") or []:
+        if not isinstance(raw_ev, dict):
+            continue
+        f = raw_ev.get("field")
+        q = (raw_ev.get("quote") or "").strip()
+        if f in ("methodology", "result", "limitations", "relevance") and q:
+            pg = raw_ev.get("page")
+            try:
+                pg_int = int(pg) if pg is not None else None
+            except (TypeError, ValueError):
+                pg_int = None
+            evidence_items.append(
+                EvidenceItem(
+                    field=f,
+                    quote=q,
+                    section=(raw_ev.get("section") or None),
+                    page=pg_int,
+                )
+            )
+
+    if not evidence_items:
+        fb_details = fallback_heuristic.get("extraction_details") or {}
+        for raw_ev in fb_details.get("evidence") or []:
+            evidence_items.append(EvidenceItem(**raw_ev))
+
+    ai_scope = ai_result.get("source_scope")
+    resolved_scope = ai_scope if ai_scope in ("full_text", "abstract", "partial_text", "image_ocr", "metadata_only") else source_scope
+
+    structured = validate_and_clean_extraction(
+        StructuredExtraction(
+            source_scope=resolved_scope,
+            extraction_method="gemini",
+            page_count=page_count,
+            methodology_details=details,
+            methodology=(ai_result.get("methodology") or "").strip(),
+            result=(ai_result.get("result") or "").strip(),
+            limitations=(ai_result.get("limitations") or "").strip(),
+            relevance=(ai_result.get("relevance") or "").strip(),
+            evidence=evidence_items,
+        ),
+        topic=topic,
+        field=field,
+    )
+    return {
+        "methodology": structured.methodology,
+        "result": structured.result,
+        "limitations": structured.limitations,
+        "relevance": structured.relevance,
+        "extraction_details": structured.model_dump(),
+    }
+
 
 def extract_paper_info(
     text: str = None,
     image_bytes: bytes = None,
     image_mime: str = "image/png",
     pdf_bytes: bytes = None,
-    doi: str = None
+    doi: str = None,
 ) -> dict:
     """
     Main multimodal extraction pipeline.
-    Combines Gemini AI (if key configured) with Crossref and OpenAlex academic verification.
+    Resolves bibliographic metadata & abstracts first, parses PDFs with page/section context,
+    runs Gemini (if configured) or structured heuristic extraction, and validates every field.
     """
-    extracted_text = ""
-    if pdf_bytes:
-        extracted_text = extract_text_from_pdf(pdf_bytes)
-    elif text:
-        extracted_text = text.strip()
-        
+    pdf_pages = extract_pdf_pages(pdf_bytes) if pdf_bytes else []
+    extracted_text = "\n\n".join(f"[Page {p['page']}]\n{p['text']}" for p in pdf_pages) if pdf_pages else (text or "").strip()
+
+    # Resolve academic metadata early so DOI / text inputs can use fetched abstracts before extraction
+    target_doi = doi or clean_doi(extracted_text)
+    academic_meta = {}
+    if target_doi and target_doi.startswith("10.") and "/" in target_doi:
+        academic_meta = search_openalex_work(target_doi) or search_crossref(target_doi)
+    elif extracted_text and not pdf_pages:
+        first_line = extracted_text.split("\n")[0][:150]
+        if first_line:
+            academic_meta = search_openalex_work(first_line) or search_crossref(first_line)
+
+    abstract = (academic_meta.get("abstract") or "").strip()
+
+    if pdf_pages:
+        source_scope = "full_text" if len(pdf_pages) >= 2 else "partial_text"
+        corpus_for_ai = extracted_text
+    elif image_bytes and not extracted_text and not abstract:
+        source_scope = "image_ocr"
+        corpus_for_ai = ""
+    elif image_bytes and (extracted_text or abstract):
+        source_scope = "abstract" if abstract else "image_ocr"
+        corpus_for_ai = "\n\n".join(part for part in (abstract, extracted_text) if part)
+    elif extracted_text:
+        has_body_headings = bool(
+            re.search(r"(?:^|\n)\s*(?:\d+\.?\s+)?(?:methods|methodology|materials and methods|results|discussion)\s*[:\n]", extracted_text, re.IGNORECASE)
+            and len(extracted_text) > 2500
+        )
+        source_scope = "full_text" if has_body_headings else "abstract"
+        corpus_for_ai = extracted_text if (len(extracted_text) >= len(abstract)) else abstract
+    elif abstract:
+        source_scope = "abstract"
+        corpus_for_ai = abstract
+    else:
+        source_scope = "metadata_only"
+        corpus_for_ai = ""
+
     ai_result = {}
     cfg = load_config()
-    if cfg.get("gemini_api_key"):
+    if cfg.get("gemini_api_key") and (corpus_for_ai or image_bytes):
         ai_result = ai_extract_with_gemini(
-            text=extracted_text,
+            text=corpus_for_ai,
             image_bytes=image_bytes,
-            mime_type=image_mime
+            mime_type=image_mime,
+            source_scope=source_scope,
         )
-        
-    # Check if a DOI was provided or found
-    target_doi = doi or ai_result.get("doi") or clean_doi(extracted_text)
-    
-    academic_meta = {}
-    if target_doi:
-        academic_meta = search_openalex_work(target_doi) or search_crossref(target_doi)
-    elif ai_result.get("title"):
-        academic_meta = search_openalex_work(ai_result["title"]) or search_crossref(ai_result["title"])
-    elif extracted_text:
-        # First line or first sentence often contains title
-        first_line = extracted_text.split("\n")[0][:150]
-        academic_meta = search_openalex_work(first_line) or search_crossref(first_line)
 
-    # Heuristic fallback for methodology/result/limitations if AI was not run or incomplete
-    abstract = academic_meta.get("abstract", "")
-    heuristics = heuristic_extract_sections(extracted_text, abstract=abstract)
-    
-    # Merge prioritizing high fidelity verified sources
+    # If image OCR / Gemini discovered a DOI or title we didn't have yet, resolve metadata now
+    if not academic_meta and ai_result:
+        discovered_doi = clean_doi(ai_result.get("doi") or "")
+        if discovered_doi and discovered_doi.startswith("10.") and "/" in discovered_doi:
+            academic_meta = search_openalex_work(discovered_doi) or search_crossref(discovered_doi)
+        elif ai_result.get("title"):
+            academic_meta = search_openalex_work(ai_result["title"]) or search_crossref(ai_result["title"])
+        abstract = (academic_meta.get("abstract") or abstract or "").strip()
+
+    heuristics = heuristic_extract_sections(
+        text="" if pdf_pages else extracted_text,
+        abstract=abstract,
+        pages=pdf_pages if pdf_pages else None,
+        source_scope=source_scope,
+        topic=academic_meta.get("topic", ""),
+        field=academic_meta.get("field", ""),
+    )
+
+    if ai_result and (ai_result.get("methodology") or ai_result.get("result")):
+        sections = _build_validated_from_ai(
+            ai_result=ai_result,
+            fallback_heuristic=heuristics,
+            source_scope=source_scope,
+            page_count=len(pdf_pages) if pdf_pages else None,
+            topic=academic_meta.get("topic", ""),
+            field=academic_meta.get("field", ""),
+        )
+    else:
+        sections = heuristics
+
     title = ai_result.get("title") or academic_meta.get("title") or (extracted_text.split("\n")[0] if extracted_text else "Untitled Paper")
     author = academic_meta.get("author") or ai_result.get("author") or "Unknown Authors"
     journal = academic_meta.get("journal") or ai_result.get("journal") or "Unknown Journal"
     year = academic_meta.get("year") or ai_result.get("year") or ""
     final_doi = academic_meta.get("doi") or target_doi or ai_result.get("doi") or ""
     issn = academic_meta.get("issn") or ""
-    
-    methodology = ai_result.get("methodology") or heuristics.get("methodology")
-    result = ai_result.get("result") or heuristics.get("result")
-    limitations = ai_result.get("limitations") or heuristics.get("limitations")
-    relevance = ai_result.get("relevance") or heuristics.get("relevance")
-    
+
     return {
-        "title": title.strip(),
-        "author": author.strip(),
-        "journal": journal.strip(),
+        "title": str(title).strip(),
+        "author": str(author).strip(),
+        "journal": str(journal).strip(),
         "year": str(year).strip(),
-        "doi": final_doi.strip(),
-        "issn": issn.strip(),
+        "doi": str(final_doi).strip(),
+        "issn": str(issn).strip(),
         "issn_list": academic_meta.get("issn_list", []),
         "source_data": academic_meta.get("source_data", {}),
         "cited_by_count": academic_meta.get("cited_by_count", 0),
@@ -179,28 +983,36 @@ def extract_paper_info(
         "is_retracted": academic_meta.get("is_retracted", False),
         "is_oa": academic_meta.get("is_oa", False),
         "referenced_works_count": academic_meta.get("referenced_works_count", 0),
-        "methodology": methodology.strip(),
-        "result": result.strip(),
-        "limitations": limitations.strip(),
-        "relevance": relevance.strip(),
-        "abstract": abstract
+        "methodology": sections["methodology"],
+        "result": sections["result"],
+        "limitations": sections["limitations"],
+        "relevance": sections["relevance"],
+        "extraction_details": sections["extraction_details"],
+        "abstract": abstract,
     }
 
 
 def extract_sections_from_abstract(title: str, abstract: str, topic: str = "", field: str = "") -> dict:
-    """Extracts Methodology, Result, Limitations, and Relevance from search result metadata."""
+    """Extracts validated structured Methodology, Result, Limitations, and Relevance from search result metadata."""
     cfg = load_config()
-    text_blob = f"Title: {title}\nTopic: {topic} ({field})\nAbstract: {abstract}".strip()
-    if cfg.get("gemini_api_key") and abstract:
-        ai_res = ai_extract_with_gemini(text=text_blob)
-        if ai_res:
-            return {
-                "methodology": ai_res.get("methodology") or "",
-                "result": ai_res.get("result") or "",
-                "limitations": ai_res.get("limitations") or "",
-                "relevance": ai_res.get("relevance") or "",
-            }
-    heuristics = heuristic_extract_sections(text="", abstract=abstract or title)
-    if topic or field:
-        heuristics["relevance"] = f"Relevant to {topic or field} ({field}).".replace(" ()", "")
+    clean_abs = (abstract or "").strip()
+    heuristics = heuristic_extract_sections(
+        text="",
+        abstract=clean_abs,
+        source_scope="abstract" if clean_abs else "metadata_only",
+        topic=topic,
+        field=field,
+    )
+    if cfg.get("gemini_api_key") and clean_abs:
+        text_blob = f"Title: {title}\nTopic: {topic} ({field})\nAbstract: {clean_abs}".strip()
+        ai_res = ai_extract_with_gemini(text=text_blob, source_scope="abstract")
+        if ai_res and (ai_res.get("methodology") or ai_res.get("result")):
+            return _build_validated_from_ai(
+                ai_result=ai_res,
+                fallback_heuristic=heuristics,
+                source_scope="abstract",
+                page_count=None,
+                topic=topic,
+                field=field,
+            )
     return heuristics
