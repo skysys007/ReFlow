@@ -179,24 +179,44 @@ class ReviewGroupsTestCase(unittest.TestCase):
         # 7. Export CSV, XLSX, Markdown for a specific group and all
         md_group = self.client.get(f"/api/export/markdown?group_id={g_llm['id']}", headers=headers_a)
         self.assertEqual(md_group.status_code, 200)
-        self.assertIn("Topic Group", md_group.text)
-        self.assertIn("Reasoning & Agents", md_group.text)
+        self.assertTrue(md_group.text.startswith("**Topic Group:** Reasoning & Agents\n"))
+        self.assertIn("| Title | Author | Journal | Year | Doi | Methodology | Result | Limitations | Relevance |", md_group.text)
+        self.assertNotIn("| Topic Group |", md_group.text)
         self.assertNotIn("FedAvg Optimization", md_group.text)
 
         csv_group = self.client.get(f"/api/export/csv?group_id={g_llm['id']}", headers=headers_a)
         self.assertEqual(csv_group.status_code, 200)
         rows = list(csv.reader(io.StringIO(csv_group.text)))
-        self.assertEqual(rows[0][-1], "Topic Group")
-        self.assertEqual(len(rows), 3)  # header + 2 papers
+        self.assertEqual(rows[0], ["Topic Group", "Reasoning & Agents"])
+        self.assertEqual(rows[1], [])
+        self.assertEqual(rows[2], [
+            "Title", "Author", "Journal", "Year", "Doi",
+            "Methodology", "Result", "Limitations", "Relevance",
+        ])
+        self.assertNotIn("Topic Group", rows[2])
+        self.assertEqual(len(rows), 5)  # topic row + blank + 9-col header + 2 papers
+        self.assertEqual(len(rows[3]), 9)
 
         xlsx_ungrouped = self.client.get("/api/export/xlsx?ungrouped=true", headers=headers_a)
         self.assertEqual(xlsx_ungrouped.status_code, 200)
         wb = load_workbook(io.BytesIO(xlsx_ungrouped.content))
         ws = wb.active
-        self.assertEqual(ws.cell(1, 10).value, "Topic Group")
-        self.assertEqual(ws.max_row, 2)  # header + 1 ungrouped paper (p2)
-        self.assertEqual(ws.cell(2, 1).value, "FedAvg Optimization")
-        self.assertEqual(ws.cell(2, 10).value, "Ungrouped")
+        self.assertEqual(ws.cell(1, 1).value, "Topic Group")
+        self.assertEqual(ws.cell(1, 2).value, "Ungrouped")
+        self.assertEqual(ws.max_column, 9)
+        self.assertEqual(ws.cell(3, 1).value, "Title")
+        self.assertEqual(ws.cell(3, 9).value, "Relevance")
+        self.assertEqual(ws.max_row, 4)  # topic row + spacer + header + 1 ungrouped paper (p2)
+        self.assertEqual(ws.cell(4, 1).value, "FedAvg Optimization")
+
+        # Exporting all topics summarizes included groups at the top
+        csv_all = self.client.get("/api/export/csv", headers=headers_a)
+        self.assertEqual(csv_all.status_code, 200)
+        all_rows = list(csv.reader(io.StringIO(csv_all.text)))
+        self.assertEqual(all_rows[0][0], "Topic Group")
+        self.assertIn("Reasoning & Agents", all_rows[0][1])
+        self.assertIn("Ungrouped", all_rows[0][1])
+        self.assertEqual(len(all_rows[2]), 9)
 
         # 8. Delete group moves papers to Ungrouped without deleting them
         del_resp = self.client.delete(f"/api/groups/{g_llm['id']}", headers=headers_a)

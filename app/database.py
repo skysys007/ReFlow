@@ -575,8 +575,29 @@ def delete_paper(paper_id: int, user_id: Optional[int] = None) -> bool:
 
 TABLE_COLUMNS = [
     "Title", "Author", "Journal", "Year", "Doi",
-    "Methodology", "Result", "Limitations", "Relevance", "Topic Group",
+    "Methodology", "Result", "Limitations", "Relevance",
 ]
+
+
+def _resolve_export_group_label(
+    papers: list[dict],
+    user_id: Optional[int],
+    group_id: Optional[int],
+    ungrouped: bool,
+) -> str:
+    if ungrouped:
+        return "Ungrouped"
+    if group_id is not None:
+        grp = get_group(group_id, user_id=user_id)
+        return grp["name"] if grp else f"Group {group_id}"
+    seen = []
+    for p in reversed(papers):
+        label = (p.get("group_name") or "Ungrouped").strip()
+        if label not in seen:
+            seen.append(label)
+    if not seen:
+        return "All Topics"
+    return f"All Topics ({', '.join(seen)})"
 
 
 def _user_export_path(
@@ -611,9 +632,12 @@ def export_to_csv(
     cfg = load_config()
     target_path = Path(filepath) if filepath else _user_export_path("csv", user_id, cfg, group_id=group_id, ungrouped=ungrouped)
     papers = get_papers(user_id=user_id, group_id=group_id, ungrouped=ungrouped)
+    group_label = _resolve_export_group_label(papers, user_id=user_id, group_id=group_id, ungrouped=ungrouped)
 
     with open(target_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
+        writer.writerow(["Topic Group", group_label])
+        writer.writerow([])
         writer.writerow(TABLE_COLUMNS)
         for p in reversed(papers):
             writer.writerow([
@@ -626,7 +650,6 @@ def export_to_csv(
                 p.get("result", ""),
                 p.get("limitations", ""),
                 p.get("relevance", ""),
-                p.get("group_name") or "Ungrouped",
             ])
     return str(target_path)
 
@@ -640,10 +663,16 @@ def export_to_excel(
     cfg = load_config()
     target_path = Path(filepath) if filepath else _user_export_path("xlsx", user_id, cfg, group_id=group_id, ungrouped=ungrouped)
     papers = get_papers(user_id=user_id, group_id=group_id, ungrouped=ungrouped)
+    group_label = _resolve_export_group_label(papers, user_id=user_id, group_id=group_id, ungrouped=ungrouped)
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Literature Review"
+
+    group_label_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+    group_value_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    group_label_font = Font(name="Calibri", size=11, bold=True, color="1E293B")
+    group_value_font = Font(name="Calibri", size=11, bold=True, color="0F172A")
 
     header_fill = PatternFill(start_color="334155", end_color="334155", fill_type="solid")
     header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
@@ -655,17 +684,32 @@ def export_to_excel(
         bottom=Side(style="thin", color="CBD5E1"),
     )
 
-    ws.append(TABLE_COLUMNS)
-    for col_num in range(1, len(TABLE_COLUMNS) + 1):
-        cell = ws.cell(row=1, column=col_num)
+    ws.cell(row=1, column=1, value="Topic Group")
+    ws.cell(row=1, column=2, value=group_label)
+    ws.merge_cells(start_row=1, start_column=2, end_row=1, end_column=len(TABLE_COLUMNS))
+    ws.cell(row=1, column=1).fill = group_label_fill
+    ws.cell(row=1, column=1).font = group_label_font
+    ws.cell(row=1, column=1).alignment = Alignment(horizontal="left", vertical="center")
+    ws.cell(row=1, column=1).border = border_thin
+    for col_num in range(2, len(TABLE_COLUMNS) + 1):
+        c = ws.cell(row=1, column=col_num)
+        c.fill = group_value_fill
+        c.font = group_value_font
+        c.alignment = Alignment(horizontal="left", vertical="center")
+        c.border = border_thin
+    ws.row_dimensions[1].height = 24
+    ws.row_dimensions[2].height = 8
+
+    header_row = 3
+    for col_num, col_name in enumerate(TABLE_COLUMNS, start=1):
+        cell = ws.cell(row=header_row, column=col_num, value=col_name)
         cell.fill = header_fill
         cell.font = header_font
         cell.alignment = Alignment(horizontal="center", vertical="center")
         cell.border = border_thin
+    ws.row_dimensions[header_row].height = 26
 
-    ws.row_dimensions[1].height = 26
-
-    for row_idx, p in enumerate(reversed(papers), start=2):
+    for row_idx, p in enumerate(reversed(papers), start=header_row + 1):
         row_data = [
             p.get("title", ""),
             p.get("author", ""),
@@ -676,18 +720,16 @@ def export_to_excel(
             p.get("result", ""),
             p.get("limitations", ""),
             p.get("relevance", ""),
-            p.get("group_name") or "Ungrouped",
         ]
-        ws.append(row_data)
-        for col_num in range(1, len(row_data) + 1):
-            cell = ws.cell(row=row_idx, column=col_num)
+        for col_num, val in enumerate(row_data, start=1):
+            cell = ws.cell(row=row_idx, column=col_num, value=val)
             cell.font = data_font
             cell.alignment = Alignment(vertical="top", wrap_text=True)
             cell.border = border_thin
 
     column_widths = {
         "A": 32, "B": 22, "C": 24, "D": 10, "E": 22,
-        "F": 35, "G": 35, "H": 30, "I": 30, "J": 22,
+        "F": 35, "G": 35, "H": 30, "I": 30,
     }
     for col_letter, width in column_widths.items():
         ws.column_dimensions[col_letter].width = width
@@ -702,9 +744,12 @@ def export_to_markdown(
     ungrouped: bool = False,
 ) -> str:
     papers = get_papers(user_id=user_id, group_id=group_id, ungrouped=ungrouped)
+    group_label = _resolve_export_group_label(papers, user_id=user_id, group_id=group_id, ungrouped=ungrouped)
     lines = [
-        "| Title | Author | Journal | Year | Doi | Methodology | Result | Limitations | Relevance | Topic Group |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        f"**Topic Group:** {group_label}",
+        "",
+        "| Title | Author | Journal | Year | Doi | Methodology | Result | Limitations | Relevance |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
     for p in reversed(papers):
         title = (p.get("title") or "").replace("|", "-").replace("\n", " ")
@@ -716,9 +761,8 @@ def export_to_markdown(
         result = (p.get("result") or "").replace("|", "-").replace("\n", " ")
         limitations = (p.get("limitations") or "").replace("|", "-").replace("\n", " ")
         relevance = (p.get("relevance") or "").replace("|", "-").replace("\n", " ")
-        group_name = (p.get("group_name") or "Ungrouped").replace("|", "-").replace("\n", " ")
         lines.append(
-            f"| {title} | {author} | {journal} | {year} | {doi} | {methodology} | {result} | {limitations} | {relevance} | {group_name} |"
+            f"| {title} | {author} | {journal} | {year} | {doi} | {methodology} | {result} | {limitations} | {relevance} |"
         )
     return "\n".join(lines)
 
