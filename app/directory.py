@@ -5,7 +5,14 @@ import sqlite3
 import urllib.parse
 from typing import Optional
 
-from .academic_api import clean_doi, search_crossref, search_openalex_work, search_papers
+from .academic_api import (
+    clean_doi,
+    compute_query_relevance,
+    matches_query_text,
+    search_crossref,
+    search_openalex_work,
+    search_papers,
+)
 from .database import get_cached_public_paper, set_cached_public_paper
 from .evaluator import format_percentile
 from .rankings import RANKINGS_DB_PATH, lookup_core_conference, lookup_sjr_venue, search_venues
@@ -693,20 +700,23 @@ def search_public_papers(
             })
             if doi:
                 set_cached_public_paper(item)
+            # Keep full abstract text available during multi-token query matching
+            item["_full_abstract"] = w.get("abstract") or ""
             candidates.append(item)
 
     filtered = []
     for p in candidates:
+        full_abs = p.pop("_full_abstract", None)
         if q_lower:
             hay = " ".join([
                 p.get("title") or "",
                 p.get("author") or "",
                 p.get("journal") or "",
                 p.get("topic") or "",
-                p.get("summary") or "",
+                full_abs if full_abs is not None else (p.get("summary") or ""),
                 p.get("doi") or "",
             ]).lower()
-            if q_lower not in hay:
+            if not matches_query_text(q, hay):
                 continue
         if topic_norm:
             alias = TOPIC_ALIASES.get(topic_norm)
@@ -740,7 +750,12 @@ def search_public_papers(
             continue
         filtered.append(p)
 
-    if sort_by == "year":
+    if sort_by == "relevance" and q:
+        filtered.sort(
+            key=lambda x: (compute_query_relevance(q, x), int(x.get("cited_by_count") or 0)),
+            reverse=True,
+        )
+    elif sort_by == "year":
         filtered.sort(key=lambda x: int(str(x.get("year") or "0")[:4] or 0), reverse=True)
     elif sort_by == "score":
         filtered.sort(key=lambda x: int(x.get("bibliometric_score") or 0), reverse=True)
@@ -765,16 +780,20 @@ def search_public_directory(query: str, per_page: int = 12) -> dict:
         catalog = get_directory_catalog()
         return {"query": "", "local_matches": catalog["papers"], "remote_matches": []}
 
-    q_lower = q.lower()
     catalog = get_directory_catalog()
     local_matches = [
         p for p in catalog["papers"]
-        if q_lower in p["title"].lower()
-        or q_lower in p["author"].lower()
-        or q_lower in p["journal"].lower()
-        or q_lower in p["topic"].lower()
-        or q_lower in p["summary"].lower()
-        or q_lower in p["doi"].lower()
+        if matches_query_text(
+            q,
+            " ".join([
+                p["title"],
+                p["author"],
+                p["journal"],
+                p["topic"],
+                p["summary"],
+                p["doi"],
+            ]),
+        )
     ]
 
     raw = search_papers(query=q, provider="auto", core_only=False, sort_by="relevance", page=1, per_page=per_page)
@@ -799,7 +818,19 @@ def search_public_directory(query: str, per_page: int = 12) -> dict:
         })
         if doi:
             set_cached_public_paper(item)
+        item["_full_abstract"] = w.get("abstract") or ""
         remote_matches.append(item)
+
+    def _dir_rel_key(item: dict):
+        abstract_full = item.get("_full_abstract") or item.get("summary") or ""
+        score = compute_query_relevance(q, {**item, "abstract": abstract_full})
+        return (score, int(item.get("cited_by_count") or 0))
+
+    local_matches.sort(key=_dir_rel_key, reverse=True)
+    remote_matches.sort(key=_dir_rel_key, reverse=True)
+    for item in remote_matches:
+        item.pop("_full_abstract", None)
+
     return {
         "query": q,
         "provider": raw.get("provider", "openalex"),
@@ -876,24 +907,48 @@ def get_conferences_directory(
     try:
         clauses = []
         params = []
+        rel_terms = []
+        rel_params = []
         q = (query or "").strip().lower()
         if q:
-            clauses.append("(LOWER(title) LIKE ? OR LOWER(COALESCE(acronym, '')) LIKE ? OR LOWER(COALESCE(for_code, '')) LIKE ?)")
-            params.extend([f"%{q}%"] * 3)
+            tokens = [t for t in re.findall(r"[a-z0-9]+", q) if len(t) >= 2][:6]
+            if tokens:
+                for tok in tokens:
+                    clauses.append("(LOWER(title) LIKE ? OR LOWER(COALESCE(acronym, '')) LIKE ? OR LOWER(COALESCE(for_code, '')) LIKE ?)")
+                    params.extend([f"%{tok}%"] * 3)
+            else:
+                clauses.append("(LOWER(title) LIKE ? OR LOWER(COALESCE(acronym, '')) LIKE ? OR LOWER(COALESCE(for_code, '')) LIKE ?)")
+                params.extend([f"%{q}%"] * 3)
+
+            rel_terms.append(
+                "(CASE WHEN LOWER(COALESCE(acronym, '')) = ? THEN 100 "
+                "WHEN LOWER(title) = ? THEN 95 "
+                "WHEN LOWER(COALESCE(acronym, '')) LIKE ? THEN 50 "
+                "WHEN (' ' || LOWER(title) || ' ') LIKE ? THEN 40 ELSE 0 END)"
+            )
+            rel_params.extend([q, q, f"{q}%", f"% {q} %"])
+            for tok in tokens:
+                rel_terms.append(
+                    "(CASE WHEN LOWER(COALESCE(acronym, '')) = ? OR (' ' || LOWER(title) || ' ') LIKE ? THEN 15 "
+                    "WHEN LOWER(title) LIKE ? THEN 5 ELSE 0 END)"
+                )
+                rel_params.extend([tok, f"% {tok} %", f"%{tok}%"])
         if rank and rank in ("A*", "A", "B", "C"):
             clauses.append("rank = ?")
             params.append(rank)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rank_order = "CASE rank WHEN 'A*' THEN 1 WHEN 'A' THEN 2 WHEN 'B' THEN 3 ELSE 4 END ASC, LOWER(title) ASC"
+        order_sql = f"({' + '.join(rel_terms)}) DESC, {rank_order}" if rel_terms else rank_order
         total = conn.execute(f"SELECT COUNT(*) FROM core_conferences {where_sql}", params).fetchone()[0]
         offset = (max(1, page) - 1) * per_page
         rows = conn.execute(
             f"""
             SELECT core_id, title, acronym, rank, for_code, source
             FROM core_conferences {where_sql}
-            ORDER BY CASE rank WHEN 'A*' THEN 1 WHEN 'A' THEN 2 WHEN 'B' THEN 3 ELSE 4 END ASC, LOWER(title) ASC
+            ORDER BY {order_sql}
             LIMIT ? OFFSET ?
             """,
-            [*params, per_page, offset],
+            [*params, *rel_params, per_page, offset],
         ).fetchall()
         confs = [dict(r) for r in rows]
         return {
@@ -923,7 +978,15 @@ def _venue_tier_badge(paper_or_venue: dict) -> str:
         cls = "q-badge-q3"
     else:
         cls = "q-badge-unranked"
-    return f'<span class="inline-flex items-center px-2.5 h-6 rounded-full text-[11px] font-medium {cls}">{_esc(label)}</span>'
+    return f'<span class="inline-flex items-center whitespace-nowrap shrink-0 px-2.5 h-6 rounded-full text-[11px] font-medium {cls}">{_esc(label)}</span>'
+
+
+def _build_query_url(base_path: str, **params) -> str:
+    """Build a directory link preserving non-empty query filters."""
+    filtered = {k: v for k, v in params.items() if v not in (None, "", False)}
+    if not filtered:
+        return base_path
+    return f"{base_path}?{urllib.parse.urlencode(filtered)}"
 
 
 def _render_directory_shell(
@@ -972,7 +1035,19 @@ def _render_directory_shell(
     }})();
   </script>
   <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="stylesheet" href="/css/style.css?v=14" />
+  <script>
+    tailwind.config = {{
+      theme: {{
+        extend: {{
+          fontFamily: {{
+            display: ['Host Grotesk', 'system-ui', 'sans-serif'],
+            sans: ['Instrument Sans', 'system-ui', 'sans-serif'],
+          }}
+        }}
+      }}
+    }}
+  </script>
+  <link rel="stylesheet" href="/css/style.css?v=19" />
 </head>
 <body class="flex flex-col bg-[#fcfcfd] text-[#141314]">
   <header class="app-header">
@@ -996,25 +1071,30 @@ def _render_directory_shell(
         <a href="/landing.html#pricing" class="nav-tab"><span>Pricing</span></a>
       </nav>
 
-      <div class="flex items-center gap-2 shrink-0">
-        <a href="/?action=signin" class="btn-pill-secondary !h-9 !px-4 !text-[13px]">Sign in</a>
-        <a href="/" class="btn-pill-primary !h-9 !px-4 !text-[12.5px]">Open Workspace</a>
+      <div class="app-header-actions flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <a href="/?action=signin" class="btn-pill-secondary !h-8 sm:!h-9 !px-3 sm:!px-4 !text-[12px] sm:!text-[12.5px]">Sign in</a>
+        <a href="/" class="btn-pill-primary !h-8 sm:!h-9 !px-3 sm:!px-4 !text-[12px] sm:!text-[12.5px]"><span class="sm:hidden">Workspace</span><span class="hidden sm:inline">Open Workspace</span></a>
+        <button id="dir-theme-toggle-btn" type="button" title="Toggle dark mode" aria-label="Toggle dark mode" class="nav-icon-btn !w-8 !h-8 sm:!w-9 sm:!h-9">
+          <svg id="dir-theme-toggle-icon" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+        </button>
       </div>
     </div>
   </header>
 
-  <main class="flex-1 w-full max-w-[1360px] mx-auto px-6 py-12 md:py-16 space-y-12">
+  <main class="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 py-10 md:py-14 space-y-10">
     {body_html}
   </main>
 
   <footer class="app-footer">
-    <div class="max-w-[1360px] mx-auto px-6 flex flex-wrap items-center justify-between gap-4 text-[13px] text-[#5c5c5c]">
-      <div class="flex flex-wrap items-center gap-3">
+    <div class="max-w-[1360px] mx-auto px-4 sm:px-6 flex flex-col md:flex-row md:items-center justify-between gap-4 text-[13px] text-[#5c5c5c]">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
         <a href="/landing.html" class="font-display font-medium text-[#141314]">ReFlow</a>
         <span>·</span>
         <span>Open entry to an end-to-end academic research workflow — venue vetting, extraction, comparison &amp; literature matrices.</span>
       </div>
-      <div class="flex items-center gap-5">
+      <div class="flex flex-wrap items-center gap-x-5 gap-y-2 shrink-0">
         <a href="/papers" class="hover:text-[#141314] transition">Papers</a>
         <a href="/topics" class="hover:text-[#141314] transition">Topics</a>
         <a href="/journals" class="hover:text-[#141314] transition">Journals</a>
@@ -1024,6 +1104,30 @@ def _render_directory_shell(
       </div>
     </div>
   </footer>
+  <script>
+    (function () {{
+      var btn = document.getElementById('dir-theme-toggle-btn');
+      var icon = document.getElementById('dir-theme-toggle-icon');
+      var sun = '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path>';
+      var moon = '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>';
+      function sync() {{
+        var dark = document.documentElement.classList.contains('dark');
+        if (icon) icon.innerHTML = dark ? sun : moon;
+        if (btn) btn.setAttribute('aria-pressed', String(dark));
+      }}
+      sync();
+      if (btn) btn.addEventListener('click', function () {{
+        var next = !document.documentElement.classList.contains('dark');
+        document.documentElement.classList.toggle('dark', next);
+        try {{ localStorage.setItem('reflow_theme', next ? 'dark' : 'light'); }} catch (_) {{}}
+        sync();
+      }});
+      var activeNav = document.querySelector('.app-nav .nav-tab-active');
+      if (activeNav && typeof activeNav.scrollIntoView === 'function' && window.innerWidth <= 1080) {{
+        activeNav.scrollIntoView({{ inline: 'center', block: 'nearest' }});
+      }}
+    }})();
+  </script>
 </body>
 </html>"""
 
@@ -1131,7 +1235,7 @@ def render_directory_home_html(base_url: str, query: str = "") -> str:
     featured_cards = "".join(_render_paper_card_html(p) for p in catalog["papers"][:6])
 
     body = f"""
-    <section class="grid grid-cols-1 lg:grid-cols-[1.1fr_0.9fr] gap-10 items-center">
+    <section class="grid grid-cols-1 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)] gap-10 items-center">
       <div class="space-y-5">
         <span class="status-pill"><span class="dot"></span>Open Entry to the ReFlow Research Workflow</span>
         <h1 class="font-display text-[44px] sm:text-[56px] font-medium text-[#141314] leading-[1.03] tracking-[-0.03em]">
@@ -1363,38 +1467,45 @@ def render_papers_directory_html(
         for t in (catalog.get("topics", []) + catalog["categories"])
     )
     body = f"""
-    <section class="space-y-4">
-      <span class="status-pill"><span class="dot"></span>Public Paper Directory · Free Discovery &amp; Vetting</span>
-      <h1 class="font-display text-[40px] sm:text-[52px] font-medium text-[#141314] leading-[1.03] tracking-[-0.03em]">
-        Verified research papers ready for your review workflow
-      </h1>
-      <p class="text-[16px] text-[#454545] max-w-[64ch]">
-        Search and filter public research records by discipline, publication year, SCImago quartile, CORE conference tier, Open Access, and Scopus index status — then extract methodologies or save directly into a personal research project.
-      </p>
-      <form action="/papers" method="get" class="framed-panel p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-[13px]">
-        <input type="text" name="q" value="{_esc(query)}" placeholder="Keyword, title, author, or DOI..." class="lg:col-span-2 rounded-lg px-3 py-2" />
-        <select name="topic" class="rounded-lg px-3 py-2">
-          <option value="">All disciplines &amp; topics</option>
-          {topic_options}
-        </select>
-        <select name="quartile" class="rounded-lg px-3 py-2">
-          <option value="">All quartiles</option>
-          {"".join(f'<option value="{q}"{" selected" if quartile == q else ""}>{q}</option>' for q in ("Q1", "Q2", "Q3", "Q4"))}
-        </select>
-        <select name="core_rank" class="rounded-lg px-3 py-2">
-          <option value="">All CORE ranks</option>
-          {"".join(f'<option value="{r}"{" selected" if core_rank == r else ""}>CORE {r}</option>' for r in ("A*", "A", "B", "C"))}
-        </select>
-        <div class="flex gap-2">
-          <button type="submit" class="btn-pill-primary flex-1 !h-9 !text-[12.5px]">Filter</button>
-          <a href="/papers" class="btn-pill-secondary !h-9 !px-3 !text-[12px]">Reset</a>
+    <section class="space-y-6">
+      <div class="space-y-3 border-b border-[#e8e8ea] pb-6">
+        <span class="status-pill"><span class="dot"></span>Public Paper Directory · Free Discovery &amp; Vetting</span>
+        <h1 class="font-display text-[36px] sm:text-[46px] font-medium text-[#141314] leading-[1.05] tracking-[-0.03em]">
+          Verified research papers ready for your review workflow
+        </h1>
+        <p class="text-[15.5px] text-[#454545] max-w-[64ch]">
+          Search and filter public research records by discipline, publication year, SCImago quartile, CORE conference tier, Open Access, and Scopus index status — then extract methodologies or save directly into a personal research project.
+        </p>
+      </div>
+      <form action="/papers" method="get" class="framed-panel p-4 sm:p-5 space-y-3.5 text-[13px]">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
+          <input type="text" name="q" value="{_esc(query)}" placeholder="Keyword, title, author, or DOI..." class="sm:col-span-2 lg:col-span-4 h-10 rounded-lg px-3.5" />
+          <select name="topic" class="lg:col-span-2 h-10 rounded-lg px-3">
+            <option value="">All disciplines &amp; topics</option>
+            {topic_options}
+          </select>
+          <select name="quartile" class="lg:col-span-2 h-10 rounded-lg px-3">
+            <option value="">All quartiles</option>
+            {"".join(f'<option value="{q}"{" selected" if quartile == q else ""}>{q}</option>' for q in ("Q1", "Q2", "Q3", "Q4"))}
+          </select>
+          <select name="core_rank" class="lg:col-span-2 h-10 rounded-lg px-3">
+            <option value="">All CORE ranks</option>
+            {"".join(f'<option value="{r}"{" selected" if core_rank == r else ""}>CORE {r}</option>' for r in ("A*", "A", "B", "C"))}
+          </select>
+          <div class="sm:col-span-2 lg:col-span-2 flex items-center gap-2">
+            <button type="submit" class="btn-pill-primary flex-1 !h-10 !px-4 !text-[12.5px]">Filter</button>
+            <a href="/papers" class="btn-pill-secondary !h-10 !px-3.5 !text-[12px]">Reset</a>
+          </div>
         </div>
-        <div class="sm:col-span-2 lg:col-span-6 flex flex-wrap items-center gap-4 pt-1 text-[12.5px] text-[#5c5c5c]">
-          <label class="inline-flex items-center gap-1.5"><input type="checkbox" name="oa" value="true"{" checked" if open_access_only else ""} /> Open Access only</label>
-          <label class="inline-flex items-center gap-1.5"><input type="checkbox" name="scopus_active" value="true"{" checked" if scopus_active_only else ""} /> Scopus active venue</label>
-          <label class="inline-flex items-center gap-1.5">From year <input type="number" name="year_from" value="{_esc(year_from or '')}" placeholder="2017" class="w-20 rounded px-2 py-1 text-xs" /></label>
-          <label class="inline-flex items-center gap-1.5">Min citations <input type="number" name="min_citations" value="{_esc(min_citations or '')}" placeholder="10" class="w-20 rounded px-2 py-1 text-xs" /></label>
-          <select name="sort_by" class="rounded px-2 py-1 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5 pt-3 border-t border-[#e8e8ea] text-[12.5px] text-[#5c5c5c]">
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer"><input type="checkbox" name="oa" value="true"{" checked" if open_access_only else ""} /> Open Access only</label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer"><input type="checkbox" name="scopus_active" value="true"{" checked" if scopus_active_only else ""} /> Scopus active venue</label>
+            <label class="inline-flex items-center gap-1.5">From year <input type="number" name="year_from" value="{_esc(year_from or '')}" placeholder="2017" class="w-20 h-8 rounded-lg px-2.5 text-xs" /></label>
+            <label class="inline-flex items-center gap-1.5">Min citations <input type="number" name="min_citations" value="{_esc(min_citations or '')}" placeholder="10" class="w-20 h-8 rounded-lg px-2.5 text-xs" /></label>
+          </div>
+          <select name="sort_by" class="h-8 rounded-lg px-3 text-xs font-medium">
+            <option value="relevance"{" selected" if sort_by == "relevance" else ""}>Sort: Relevance</option>
             <option value="citations"{" selected" if sort_by == "citations" else ""}>Sort: Citations</option>
             <option value="year"{" selected" if sort_by == "year" else ""}>Sort: Newest</option>
             <option value="score"{" selected" if sort_by == "score" else ""}>Sort: Bibliometric Score</option>
@@ -1412,8 +1523,8 @@ def render_papers_directory_html(
       <div class="flex items-center justify-between pt-4 border-t border-[#e8e8ea] text-xs">
         <span>Page {search_res['page']}</span>
         <div class="flex gap-2">
-          {f'<a href="/papers?q={urllib.parse.quote(query)}&page={page-1}" class="btn-pill-secondary !h-8 !px-3.5">Previous</a>' if page > 1 else ''}
-          {f'<a href="/papers?q={urllib.parse.quote(query)}&page={page+1}" class="btn-pill-secondary !h-8 !px-3.5">Next</a>' if search_res['has_more'] else ''}
+          {f'<a href="{_esc(_build_query_url("/papers", q=query, topic=topic, year_from=year_from, year_to=year_to, quartile=quartile, core_rank=core_rank, oa="true" if open_access_only else "", work_type=work_type, min_citations=min_citations, scopus_active="true" if scopus_active_only else "", sort_by=sort_by if sort_by not in ("", "citations") else "", page=page-1 if page > 2 else ""))}" class="btn-pill-secondary !h-8 !px-3.5">Previous</a>' if page > 1 else ''}
+          {f'<a href="{_esc(_build_query_url("/papers", q=query, topic=topic, year_from=year_from, year_to=year_to, quartile=quartile, core_rank=core_rank, oa="true" if open_access_only else "", work_type=work_type, min_citations=min_citations, scopus_active="true" if scopus_active_only else "", sort_by=sort_by if sort_by not in ("", "citations") else "", page=page+1))}" class="btn-pill-secondary !h-8 !px-3.5">Next</a>' if search_res['has_more'] else ''}
         </div>
       </div>
     </section>
@@ -1488,49 +1599,56 @@ def render_journals_directory_html(
     rows = "".join(
         f"""
         <tr class="hover:bg-[#fafafb]">
-          <td class="py-3 px-4 tabular-nums font-medium text-[#5c5c5c]">#{v['rank']:,}</td>
-          <td class="py-3 px-4 font-medium text-[#141314]">
+          <td class="py-3 px-4 tabular-nums font-medium text-[#5c5c5c] whitespace-nowrap">#{v['rank']:,}</td>
+          <td class="py-3 px-4 font-medium text-[#141314] min-w-[220px]">
             <a href="/journals/{_esc(v['slug'])}" class="hover:text-[#1e40af] hover:underline">{_esc(v['title'])}</a>
             <div class="text-[11.5px] font-normal text-[#5c5c5c]">{_esc(v.get('publisher') or 'Unknown publisher')}{f" · {_esc(v['country'])}" if v.get('country') else ""}</div>
           </td>
-          <td class="py-3 px-4">{_venue_tier_badge(v)}</td>
-          <td class="py-3 px-4 text-right tabular-nums">{v.get('sjr') if v.get('sjr') is not None else '—'}</td>
-          <td class="py-3 px-4 text-right tabular-nums">{v.get('h_index') if v.get('h_index') is not None else '—'}</td>
-          <td class="py-3 px-4 text-right tabular-nums">{_esc(format_percentile(v.get('percentile'), short=True) or '—')}</td>
+          <td class="py-3 px-4 whitespace-nowrap">{_venue_tier_badge(v)}</td>
+          <td class="py-3 px-4 text-right tabular-nums whitespace-nowrap">{v.get('sjr') if v.get('sjr') is not None else '—'}</td>
+          <td class="py-3 px-4 text-right tabular-nums whitespace-nowrap">{v.get('h_index') if v.get('h_index') is not None else '—'}</td>
+          <td class="py-3 px-4 text-right tabular-nums whitespace-nowrap">{_esc(format_percentile(v.get('percentile'), short=True) or '—')}</td>
         </tr>"""
         for v in data["journals"]
     ) or '<tr><td colspan="6" class="p-8 text-center text-sm text-[#5c5c5c]">No journals matched those criteria.</td></tr>'
 
     body = f"""
-    <section class="space-y-4">
-      <span class="status-pill"><span class="dot"></span>SCImago &amp; Scopus Journal Directory</span>
-      <h1 class="font-display text-[40px] sm:text-[52px] font-medium text-[#141314] leading-[1.03] tracking-[-0.03em]">
-        Journal profiles &amp; credibility directory
-      </h1>
-      <p class="text-[16px] text-[#454545] max-w-[60ch]">Verify active Scopus coverage, SCImago quartiles, H-index, and percentile standing across 32,000+ academic journals.</p>
+    <section class="space-y-6">
+      <div class="space-y-3 border-b border-[#e8e8ea] pb-6">
+        <span class="status-pill"><span class="dot"></span>SCImago &amp; Scopus Journal Directory</span>
+        <h1 class="font-display text-[36px] sm:text-[46px] font-medium text-[#141314] leading-[1.05] tracking-[-0.03em]">
+          Journal profiles &amp; credibility directory
+        </h1>
+        <p class="text-[15.5px] text-[#454545] max-w-[60ch]">Verify active Scopus coverage, SCImago quartiles, H-index, and percentile standing across 32,000+ academic journals.</p>
+      </div>
       <form action="/journals" method="get" class="framed-panel p-4 flex flex-wrap items-center gap-2.5 text-[13px]">
-        <input type="text" name="q" value="{_esc(query)}" placeholder="Journal title or ISSN..." class="flex-1 min-w-[220px] rounded-lg px-3 py-2" />
-        <select name="quartile" class="rounded-lg px-3 py-2">
+        <input type="text" name="q" value="{_esc(query)}" placeholder="Journal title or ISSN..." class="flex-1 min-w-[200px] h-10 rounded-lg px-3.5" />
+        <select name="quartile" class="h-10 rounded-lg px-3">
           <option value="">All quartiles</option>
           {"".join(f'<option value="{q}"{" selected" if quartile == q else ""}>{q}</option>' for q in ("Q1", "Q2", "Q3", "Q4"))}
         </select>
-        <label class="inline-flex items-center gap-1.5 text-xs text-[#5c5c5c]"><input type="checkbox" name="oa" value="true"{" checked" if open_access_only else ""} /> Open Access</label>
-        <button type="submit" class="btn-pill-primary !h-9 !px-5 !text-[12.5px]">Filter Journals</button>
+        <label class="inline-flex items-center gap-1.5 text-xs text-[#5c5c5c] px-1 cursor-pointer"><input type="checkbox" name="oa" value="true"{" checked" if open_access_only else ""} /> Open Access</label>
+        <div class="flex items-center gap-2">
+          <button type="submit" class="btn-pill-primary !h-10 !px-5 !text-[12.5px]">Filter Journals</button>
+          {'<a href="/journals" class="btn-pill-secondary !h-10 !px-3.5 !text-[12px]">Reset</a>' if has_filters else ''}
+        </div>
       </form>
     </section>
 
-    <section class="framed-panel overflow-x-auto">
-      <table class="w-full text-left text-[13px] border-collapse">
-        <thead class="bg-[#fafafb] border-b border-[#e8e8ea] text-[#5c5c5c] text-[12px]">
-          <tr><th class="py-2.5 px-4">Rank</th><th class="py-2.5 px-4">Journal</th><th class="py-2.5 px-4">Quartile</th><th class="py-2.5 px-4 text-right">SJR</th><th class="py-2.5 px-4 text-right">H-Index</th><th class="py-2.5 px-4 text-right">Percentile</th></tr>
-        </thead>
-        <tbody class="divide-y divide-[#ececef]">{rows}</tbody>
-      </table>
+    <section class="framed-panel">
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-[13px] border-collapse">
+          <thead class="bg-[#fafafb] border-b border-[#e8e8ea] text-[#5c5c5c] text-[12px] font-medium">
+            <tr><th class="py-2.5 px-4 whitespace-nowrap">Rank</th><th class="py-2.5 px-4">Journal</th><th class="py-2.5 px-4 whitespace-nowrap">Quartile</th><th class="py-2.5 px-4 text-right whitespace-nowrap">SJR</th><th class="py-2.5 px-4 text-right whitespace-nowrap">H-Index</th><th class="py-2.5 px-4 text-right whitespace-nowrap">Percentile</th></tr>
+          </thead>
+          <tbody class="divide-y divide-[#ececef]">{rows}</tbody>
+        </table>
+      </div>
       <div class="framed-foot text-xs">
         <span>Showing {len(data['journals'])} of {data['total']:,} active journals</span>
         <div class="flex gap-2">
-          {f'<a href="/journals?page={page-1}&q={urllib.parse.quote(query)}&quartile={_esc(quartile)}" class="btn-pill-secondary !h-7 !px-3">Previous</a>' if page > 1 else ''}
-          {f'<a href="/journals?page={page+1}&q={urllib.parse.quote(query)}&quartile={_esc(quartile)}" class="btn-pill-secondary !h-7 !px-3">Next</a>' if data['has_more'] else ''}
+          {f'<a href="{_esc(_build_query_url("/journals", page=page-1 if page > 2 else "", q=query, quartile=quartile, area=area, oa="true" if open_access_only else ""))}" class="btn-pill-secondary !h-7 !px-3">Previous</a>' if page > 1 else ''}
+          {f'<a href="{_esc(_build_query_url("/journals", page=page+1, q=query, quartile=quartile, area=area, oa="true" if open_access_only else ""))}" class="btn-pill-secondary !h-7 !px-3">Next</a>' if data['has_more'] else ''}
         </div>
       </div>
     </section>
@@ -1621,44 +1739,51 @@ def render_conferences_directory_html(
     rows = "".join(
         f"""
         <tr class="hover:bg-[#fafafb]">
-          <td class="py-3 px-4 font-medium text-[#141314]">{_esc(c['title'])}</td>
-          <td class="py-3 px-4 text-[#5c5c5c]">{_esc(c.get('acronym') or '—')}</td>
-          <td class="py-3 px-4">{_venue_tier_badge({'core_rank': c['rank']})}</td>
-          <td class="py-3 px-4 text-[#5c5c5c]">{_esc(c.get('for_code') or '—')}</td>
-          <td class="py-3 px-4 text-right"><a href="/?tab=discover&q={urllib.parse.quote(c.get('acronym') or c['title'])}" class="text-xs font-medium text-[#1e40af] hover:underline">Gather papers →</a></td>
+          <td class="py-3 px-4 font-medium text-[#141314] min-w-[240px]">{_esc(c['title'])}</td>
+          <td class="py-3 px-4 text-[#5c5c5c] whitespace-nowrap">{_esc(c.get('acronym') or '—')}</td>
+          <td class="py-3 px-4 whitespace-nowrap">{_venue_tier_badge({'core_rank': c['rank']})}</td>
+          <td class="py-3 px-4 text-[#5c5c5c] whitespace-nowrap">{_esc(c.get('for_code') or '—')}</td>
+          <td class="py-3 px-4 text-right whitespace-nowrap"><a href="/?tab=discover&q={urllib.parse.quote(c.get('acronym') or c['title'])}" class="text-xs font-medium text-[#1e40af] hover:underline whitespace-nowrap">Gather papers →</a></td>
         </tr>"""
         for c in data["conferences"]
     ) or '<tr><td colspan="5" class="p-8 text-center text-sm text-[#5c5c5c]">No conferences matched those criteria.</td></tr>'
 
     body = f"""
-    <section class="space-y-4">
-      <span class="status-pill"><span class="dot"></span>CORE 2026 Conference Directory</span>
-      <h1 class="font-display text-[40px] sm:text-[52px] font-medium text-[#141314] leading-[1.03] tracking-[-0.03em]">
-        Ranked academic conferences
-      </h1>
-      <p class="text-[16px] text-[#454545] max-w-[60ch]">Browse 987 CORE 2026 computer science and engineering conference tiers (A*, A, B, C) and launch paper discovery per venue.</p>
+    <section class="space-y-6">
+      <div class="space-y-3 border-b border-[#e8e8ea] pb-6">
+        <span class="status-pill"><span class="dot"></span>CORE 2026 Conference Directory</span>
+        <h1 class="font-display text-[36px] sm:text-[46px] font-medium text-[#141314] leading-[1.05] tracking-[-0.03em]">
+          Ranked academic conferences
+        </h1>
+        <p class="text-[15.5px] text-[#454545] max-w-[60ch]">Browse 987 CORE 2026 computer science and engineering conference tiers (A*, A, B, C) and launch paper discovery per venue.</p>
+      </div>
       <form action="/conferences" method="get" class="framed-panel p-4 flex flex-wrap items-center gap-2.5 text-[13px]">
-        <input type="text" name="q" value="{_esc(query)}" placeholder="Conference name, acronym (NeurIPS, ICML), or FoR..." class="flex-1 min-w-[220px] rounded-lg px-3 py-2" />
-        <select name="rank" class="rounded-lg px-3 py-2">
+        <input type="text" name="q" value="{_esc(query)}" placeholder="Conference name, acronym (NeurIPS, ICML), or FoR..." class="flex-1 min-w-[200px] h-10 rounded-lg px-3.5" />
+        <select name="rank" class="h-10 rounded-lg px-3">
           <option value="">All CORE ranks</option>
           {"".join(f'<option value="{r}"{" selected" if rank == r else ""}>CORE {r}</option>' for r in ("A*", "A", "B", "C"))}
         </select>
-        <button type="submit" class="btn-pill-primary !h-9 !px-5 !text-[12.5px]">Filter Conferences</button>
+        <div class="flex items-center gap-2">
+          <button type="submit" class="btn-pill-primary !h-10 !px-5 !text-[12.5px]">Filter Conferences</button>
+          {'<a href="/conferences" class="btn-pill-secondary !h-10 !px-3.5 !text-[12px]">Reset</a>' if has_filters else ''}
+        </div>
       </form>
     </section>
 
-    <section class="framed-panel overflow-x-auto">
-      <table class="w-full text-left text-[13px] border-collapse">
-        <thead class="bg-[#fafafb] border-b border-[#e8e8ea] text-[#5c5c5c] text-[12px]">
-          <tr><th class="py-2.5 px-4">Conference Title</th><th class="py-2.5 px-4">Acronym</th><th class="py-2.5 px-4">CORE Rank</th><th class="py-2.5 px-4">FoR</th><th class="py-2.5 px-4 text-right">Workflow</th></tr>
-        </thead>
-        <tbody class="divide-y divide-[#ececef]">{rows}</tbody>
-      </table>
+    <section class="framed-panel">
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-[13px] border-collapse">
+          <thead class="bg-[#fafafb] border-b border-[#e8e8ea] text-[#5c5c5c] text-[12px] font-medium">
+            <tr><th class="py-2.5 px-4">Conference Title</th><th class="py-2.5 px-4 whitespace-nowrap">Acronym</th><th class="py-2.5 px-4 whitespace-nowrap">CORE Rank</th><th class="py-2.5 px-4 whitespace-nowrap">FoR</th><th class="py-2.5 px-4 text-right whitespace-nowrap">Workflow</th></tr>
+          </thead>
+          <tbody class="divide-y divide-[#ececef]">{rows}</tbody>
+        </table>
+      </div>
       <div class="framed-foot text-xs">
         <span>Showing {len(data['conferences'])} of {data['total']:,} ranked conferences</span>
         <div class="flex gap-2">
-          {f'<a href="/conferences?page={page-1}&q={urllib.parse.quote(query)}&rank={_esc(rank)}" class="btn-pill-secondary !h-7 !px-3">Previous</a>' if page > 1 else ''}
-          {f'<a href="/conferences?page={page+1}&q={urllib.parse.quote(query)}&rank={_esc(rank)}" class="btn-pill-secondary !h-7 !px-3">Next</a>' if data['has_more'] else ''}
+          {f'<a href="{_esc(_build_query_url("/conferences", page=page-1 if page > 2 else "", q=query, rank=rank))}" class="btn-pill-secondary !h-7 !px-3">Previous</a>' if page > 1 else ''}
+          {f'<a href="{_esc(_build_query_url("/conferences", page=page+1, q=query, rank=rank))}" class="btn-pill-secondary !h-7 !px-3">Next</a>' if data['has_more'] else ''}
         </div>
       </div>
     </section>
@@ -1757,14 +1882,14 @@ def render_paper_detail_html(base_url: str, slug: Optional[str] = None, doi: Opt
       <p class="text-[15px] text-[#454545]">{_esc(p['author'])}</p>
     </div>
 
-    <div class="grid grid-cols-1 lg:grid-cols-[1.35fr_0.65fr] gap-6 items-start">
-      <div class="space-y-6">
+    <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)] gap-6 items-start">
+      <div class="space-y-6 min-w-0">
         <div class="framed-panel p-6 space-y-5">
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px] bg-[#f4f3f4] rounded-xl p-4">
-            <div><span class="text-[#5c5c5c]">Publication venue</span><div class="font-medium text-[#141314] mt-0.5">{f'<a href="{journal_href}" class="text-[#1e40af] hover:underline">{_esc(p["journal"])}</a>' if journal_href else _esc(p['journal'])}</div></div>
-            <div><span class="text-[#5c5c5c]">Year &amp; type</span><div class="font-medium text-[#141314] mt-0.5 tabular-nums">{_esc(p.get('year') or '—')} · {_esc(p.get('work_type') or 'article')}</div></div>
-            <div><span class="text-[#5c5c5c]">Topic / Category</span><div class="text-[#141314] mt-0.5">{f'<a href="{cat_href}" class="text-[#1e40af] hover:underline">{_esc(p.get("topic") or "Research")}</a>' if cat_href else _esc(p.get('topic') or 'General')}</div></div>
-            <div><span class="text-[#5c5c5c]">DOI &amp; original publication</span><div class="mt-0.5">{f'<a href="{_esc(orig_link)}" target="_blank" rel="noopener noreferrer" class="text-[#1e40af] hover:underline">{_esc(p.get("doi") or "Publisher link")}</a>' if orig_link else '—'}</div></div>
+            <div class="min-w-0"><span class="text-[#5c5c5c]">Publication venue</span><div class="font-medium text-[#141314] mt-0.5 break-words">{f'<a href="{journal_href}" class="text-[#1e40af] hover:underline">{_esc(p["journal"])}</a>' if journal_href else _esc(p['journal'])}</div></div>
+            <div class="min-w-0"><span class="text-[#5c5c5c]">Year &amp; type</span><div class="font-medium text-[#141314] mt-0.5 tabular-nums">{_esc(p.get('year') or '—')} · {_esc(p.get('work_type') or 'article')}</div></div>
+            <div class="min-w-0"><span class="text-[#5c5c5c]">Topic / Category</span><div class="text-[#141314] mt-0.5 break-words">{f'<a href="{cat_href}" class="text-[#1e40af] hover:underline">{_esc(p.get("topic") or "Research")}</a>' if cat_href else _esc(p.get('topic') or 'General')}</div></div>
+            <div class="min-w-0"><span class="text-[#5c5c5c]">DOI &amp; original publication</span><div class="mt-0.5 break-all">{f'<a href="{_esc(orig_link)}" target="_blank" rel="noopener noreferrer" class="text-[#1e40af] hover:underline">{_esc(p.get("doi") or "Publisher link")}</a>' if orig_link else '—'}</div></div>
           </div>
           <div class="space-y-2">
             <h2 class="font-display text-[18px] font-medium text-[#141314]">Public Abstract / Original Summary</h2>

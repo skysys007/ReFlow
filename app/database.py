@@ -802,14 +802,16 @@ def get_papers(
         clauses.append("p.scimago_quartile = ?")
         params.append(quartile)
     if search:
-        query = f"%{search}%"
-        clauses.append(
-            f"(p.title {like_op} ? OR p.author {like_op} ? OR p.journal {like_op} ? "
-            f"OR p.methodology {like_op} ? OR p.result {like_op} ? OR p.relevance {like_op} ? "
-            f"OR COALESCE(p.tags, '') {like_op} ? OR COALESCE(p.notes, '') {like_op} ? "
-            f"OR COALESCE(g.name, '') {like_op} ?)"
-        )
-        params.extend([query] * 9)
+        tokens = [t for t in search.strip().split() if t][:6]
+        for tok in tokens:
+            pat = f"%{tok}%"
+            clauses.append(
+                f"(p.title {like_op} ? OR p.author {like_op} ? OR p.journal {like_op} ? "
+                f"OR p.methodology {like_op} ? OR p.result {like_op} ? OR p.relevance {like_op} ? "
+                f"OR COALESCE(p.tags, '') {like_op} ? OR COALESCE(p.notes, '') {like_op} ? "
+                f"OR COALESCE(g.name, '') {like_op} ?)"
+            )
+            params.extend([pat] * 9)
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     order_map = {
         "newest": "p.id DESC",

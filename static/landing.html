@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400;500;600&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/landing.css?v=6" />
+  <link rel="stylesheet" href="/css/landing.css?v=11" />
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to main content</a>
@@ -48,7 +48,7 @@
       </nav>
 
       <div class="header-actions">
-        <button type="button" id="landing-theme-toggle" class="btn btn-ghost btn-sm" aria-label="Toggle dark mode" title="Toggle dark mode" style="padding: 0 10px;">
+        <button type="button" id="landing-theme-toggle" class="btn btn-ghost btn-sm" aria-label="Toggle dark mode" title="Toggle dark mode">
           <svg id="landing-theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
           </svg>
@@ -148,58 +148,59 @@
             <div class="app-body">
               <!-- Tab 1: Find Papers -->
               <div class="mockup-pane" data-mockup-pane="find">
-                <div class="search-strip">
-                  <span class="search-text">transformer medical imaging triage</span>
-                  <span class="search-go">Search</span>
-                </div>
+                <form id="hero-paper-search-form" action="/" method="get" class="search-strip">
+                  <input type="hidden" name="tab" value="discover" />
+                  <input
+                    id="hero-paper-query"
+                    name="q"
+                    type="text"
+                    class="search-input"
+                    value="transformer medical imaging triage"
+                    placeholder="Search topic, title, author, or DOI..."
+                    aria-label="Search papers in ReFlow workflow"
+                  />
+                  <button type="submit" id="hero-paper-search-btn" class="search-go">Search</button>
+                </form>
 
-                <div class="filter-row">
-                  <div class="filter-chips">
-                    <button type="button" class="chip selected" aria-pressed="true">Q1 / CORE A*</button>
-                    <button type="button" class="chip" aria-pressed="false">Scopus Active</button>
-                    <button type="button" class="chip" aria-pressed="false">Open Access</button>
-                    <button type="button" class="chip" aria-pressed="false">2022–2025</button>
-                  </div>
-                  <span class="sort-caption">Sorted by Recommended</span>
-                </div>
-
-                <div class="result-card">
-                  <div>
-                    <div class="result-title">Foundation models for generalizable clinical imaging triage</div>
-                    <div class="result-meta">Nature Medicine · 2025 · OpenAlex · DOI 10.1038/s41591-025</div>
-                    <div class="result-badges">
-                      <span class="status-pill"><span class="dot"></span>Q1 · Active</span>
-                      <span class="neutral-pill">SJR 14.8</span>
-                      <span class="neutral-pill">FWCI 4.12</span>
-                      <span class="neutral-pill">CWTS Core</span>
+                <div id="hero-paper-results" class="mockup-results">
+                  <div class="result-card">
+                    <div>
+                      <div class="result-title">Foundation models for generalizable clinical imaging triage</div>
+                      <div class="result-meta">Nature Medicine · 2025 · OpenAlex · DOI 10.1038/s41591-025</div>
+                      <div class="result-badges">
+                        <span class="status-pill"><span class="dot"></span>Q1 · Active</span>
+                        <span class="neutral-pill">SJR 14.8</span>
+                        <span class="neutral-pill">FWCI 4.12</span>
+                        <span class="neutral-pill">CWTS Core</span>
+                      </div>
+                    </div>
+                    <div class="score-box tabular">
+                      <div class="score-num">94</div>
+                      <div class="score-cap">Venue 58 · Paper 36</div>
                     </div>
                   </div>
-                  <div class="score-box tabular">
-                    <div class="score-num">94</div>
-                    <div class="score-cap">Venue 58 · Paper 36</div>
-                  </div>
-                </div>
 
-                <div class="result-card">
-                  <div>
-                    <div class="result-title">Calibration drift across multi-site radiology transformers</div>
-                    <div class="result-meta">Medical Image Analysis · 2024 · Crossref · H-index 186</div>
-                    <div class="result-badges">
-                      <span class="status-pill"><span class="dot"></span>Q1 · Top 2%</span>
-                      <span class="neutral-pill">DOAJ</span>
-                      <span class="neutral-pill">MEDLINE</span>
+                  <div class="result-card">
+                    <div>
+                      <div class="result-title">Calibration drift across multi-site radiology transformers</div>
+                      <div class="result-meta">Medical Image Analysis · 2024 · Crossref · H-index 186</div>
+                      <div class="result-badges">
+                        <span class="status-pill"><span class="dot"></span>Q1 · Top 2%</span>
+                        <span class="neutral-pill">DOAJ</span>
+                        <span class="neutral-pill">MEDLINE</span>
+                      </div>
+                    </div>
+                    <div class="score-box tabular">
+                      <div class="score-num">88</div>
+                      <div class="score-cap">Venue 54 · Paper 34</div>
                     </div>
                   </div>
-                  <div class="score-box tabular">
-                    <div class="score-num">88</div>
-                    <div class="score-cap">Venue 54 · Paper 34</div>
-                  </div>
                 </div>
 
-                <div class="spark-panel">
+                <div class="spark-panel" id="hero-paper-footer">
                   <div>
-                    <div class="spark-label">SCImago SJR trajectory · 2018–2025</div>
-                    <div class="spark-val tabular">Q1 sustained across 8 consecutive releases</div>
+                    <div class="spark-label" id="hero-spark-label">SCImago SJR trajectory · 2018–2025</div>
+                    <div class="spark-val tabular" id="hero-spark-val">Q1 sustained across 8 consecutive releases</div>
                   </div>
                   <div class="mini-bars" aria-hidden="true">
                     <span style="height:18px"></span>
@@ -216,51 +217,56 @@
 
               <!-- Tab 2: Journal Rankings -->
               <div class="mockup-pane" data-mockup-pane="rankings" hidden>
-                <div class="search-strip">
-                  <span class="search-text">75,539 journals, proceedings &amp; book series</span>
-                  <span class="search-go">Filter</span>
-                </div>
-                <div class="result-card">
+                <div class="spark-panel">
                   <div>
-                    <div class="result-title">Nature Medicine</div>
-                    <div class="result-meta">ISSN 1546-170X · Springer Nature · Active Scopus</div>
-                    <div class="result-badges">
-                      <span class="status-pill"><span class="dot"></span>Q1 · Top 1%</span>
-                      <span class="neutral-pill">H-index 618</span>
-                      <span class="neutral-pill">Rank #42 / 32,193</span>
+                    <div class="spark-label">32,193 active 2025 venues · 987 CORE 2026 tiers</div>
+                    <div class="spark-val tabular">SCImago quartiles matched locally with Scopus coverage</div>
+                  </div>
+                  <span class="status-pill"><span class="dot"></span>SCImago + CORE</span>
+                </div>
+                <div id="hero-venue-results" class="mockup-results">
+                  <div class="result-card">
+                    <div>
+                      <div class="result-title">Nature Medicine</div>
+                      <div class="result-meta">ISSN 1546-170X · Springer Nature · Active Scopus</div>
+                      <div class="result-badges">
+                        <span class="status-pill"><span class="dot"></span>Q1 · Top 1%</span>
+                        <span class="neutral-pill">H-index 618</span>
+                        <span class="neutral-pill">Rank #42 / 32,193</span>
+                      </div>
+                    </div>
+                    <div class="score-box tabular">
+                      <div class="score-num">14.8</div>
+                      <div class="score-cap">SJR 2025</div>
                     </div>
                   </div>
-                  <div class="score-box tabular">
-                    <div class="score-num">14.8</div>
-                    <div class="score-cap">SJR 2025</div>
-                  </div>
-                </div>
-                <div class="result-card">
-                  <div>
-                    <div class="result-title">NeurIPS (Conference Proceedings)</div>
-                    <div class="result-meta">Computer Science · Machine Learning · CORE 2026</div>
-                    <div class="result-badges">
-                      <span class="status-pill"><span class="dot"></span>CORE A*</span>
-                      <span class="neutral-pill">Flagship venue</span>
+                  <div class="result-card">
+                    <div>
+                      <div class="result-title">NeurIPS (Conference Proceedings)</div>
+                      <div class="result-meta">Computer Science · Machine Learning · CORE 2026</div>
+                      <div class="result-badges">
+                        <span class="status-pill"><span class="dot"></span>CORE A*</span>
+                        <span class="neutral-pill">Flagship venue</span>
+                      </div>
+                    </div>
+                    <div class="score-box tabular">
+                      <div class="score-num">A*</div>
+                      <div class="score-cap">CORE tier</div>
                     </div>
                   </div>
-                  <div class="score-box tabular">
-                    <div class="score-num">A*</div>
-                    <div class="score-cap">CORE tier</div>
-                  </div>
-                </div>
-                <div class="result-card">
-                  <div>
-                    <div class="result-title">Scientometrics</div>
-                    <div class="result-meta">ISSN 1588-2861 · Information Science · Active Scopus</div>
-                    <div class="result-badges">
-                      <span class="status-pill"><span class="dot"></span>Q1 · Active</span>
-                      <span class="neutral-pill">DOAJ Check</span>
+                  <div class="result-card">
+                    <div>
+                      <div class="result-title">Scientometrics</div>
+                      <div class="result-meta">ISSN 1588-2861 · Information Science · Active Scopus</div>
+                      <div class="result-badges">
+                        <span class="status-pill"><span class="dot"></span>Q1 · Active</span>
+                        <span class="neutral-pill">DOAJ Check</span>
+                      </div>
                     </div>
-                  </div>
-                  <div class="score-box tabular">
-                    <div class="score-num">1.42</div>
-                    <div class="score-cap">SJR 2025</div>
+                    <div class="score-box tabular">
+                      <div class="score-num">1.42</div>
+                      <div class="score-cap">SJR 2025</div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -800,6 +806,6 @@
     </div>
   </footer>
 
-  <script src="/js/landing.js?v=3"></script>
+  <script src="/js/landing.js?v=8"></script>
 </body>
 </html>

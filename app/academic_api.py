@@ -43,7 +43,128 @@ def _openalex_params(extra: Optional[dict] = None) -> dict:
     oa_key = (cfg.get("openalex_api_key") or "").strip()
     if oa_key:
         params["api_key"] = oa_key
+    else:
+        params.setdefault("mailto", "academic-review@reflow.local")
     return params
+
+
+_QUERY_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in",
+    "into", "is", "of", "on", "or", "that", "the", "this", "to", "using",
+    "via", "with",
+})
+
+
+def extract_query_tokens(query: str) -> list[str]:
+    """Extract normalized, deduplicated meaningful tokens from a search query."""
+    q_clean = re.sub(r"\s+", " ", (query or "").strip().lower())
+    if not q_clean:
+        return []
+    tokens = re.findall(r"[a-z0-9]+", q_clean)
+    meaningful = [t for t in tokens if len(t) >= 2 and t not in _QUERY_STOPWORDS]
+    if not meaningful:
+        meaningful = [t for t in tokens if len(t) >= 2] or tokens
+    return list(dict.fromkeys(meaningful))
+
+
+def _token_match_weight(token: str, text_lower: str) -> float:
+    """Score exact, prefix, or simple stemmed token presence inside lowercase text."""
+    if not token or not text_lower:
+        return 0.0
+    esc = re.escape(token)
+    if re.search(rf"\b{esc}\b", text_lower):
+        return 1.0
+    if re.search(rf"\b{esc}", text_lower):
+        return 0.9
+    if len(token) >= 6:
+        stem = token
+        for suffix in ("ies", "ing", "ed", "es", "s"):
+            if token.endswith(suffix) and len(token) - len(suffix) >= 4:
+                stem = token[:-len(suffix)]
+                break
+        if stem != token and re.search(rf"\b{re.escape(stem)}", text_lower):
+            return 0.75
+    return 0.0
+
+
+def compute_query_relevance(query: str, paper: dict) -> float:
+    """Compute a lexical query-relevance score prioritizing title and full-token coverage."""
+    q_clean = re.sub(r"\s+", " ", (query or "").strip().lower())
+    if not q_clean or not isinstance(paper, dict):
+        return 0.0
+
+    doi_l = (paper.get("doi") or "").strip().lower()
+    if doi_l and q_clean in doi_l and ("10." in q_clean or "/" in q_clean):
+        return 100.0
+
+    title_l = re.sub(r"\s+", " ", (paper.get("title") or "").strip().lower())
+    abstract_l = re.sub(r"\s+", " ", (paper.get("abstract") or paper.get("summary") or "").strip().lower())
+    topic_l = (paper.get("topic") or paper.get("field") or "").strip().lower()
+    venue_l = (paper.get("journal") or "").strip().lower()
+    author_l = (paper.get("author") or "").strip().lower()
+    body_l = f"{topic_l} {abstract_l}".strip()
+    meta_l = f"{venue_l} {author_l}".strip()
+
+    tokens = extract_query_tokens(q_clean)
+    if not tokens:
+        if q_clean in title_l:
+            return 35.0
+        if q_clean in f"{title_l} {body_l} {meta_l}":
+            return 15.0
+        return 0.0
+
+    title_hits = sum(_token_match_weight(t, title_l) for t in tokens)
+    combined_hits = sum(
+        max(
+            _token_match_weight(t, title_l),
+            _token_match_weight(t, body_l),
+            0.5 * _token_match_weight(t, meta_l),
+        )
+        for t in tokens
+    )
+
+    n = float(len(tokens))
+    title_ratio = min(1.0, title_hits / n)
+    combined_ratio = min(1.0, combined_hits / n)
+
+    score = 0.0
+    if q_clean in title_l:
+        score += 36.0
+    elif len(tokens) >= 2 and q_clean in abstract_l:
+        score += 18.0
+
+    score += (title_ratio ** 1.35) * 34.0
+    if title_ratio >= 0.95:
+        score += 10.0
+
+    score += (combined_ratio ** 1.35) * 20.0
+    if combined_ratio >= 0.95:
+        score += 6.0
+
+    if len(tokens) >= 2:
+        if combined_ratio == 0.0:
+            score -= 35.0
+        elif combined_ratio < 0.5:
+            score -= 22.0
+
+    return round(score, 4)
+
+
+def matches_query_text(query: str, text: str) -> bool:
+    """Match multi-word queries across tokens instead of requiring a contiguous substring."""
+    q_clean = re.sub(r"\s+", " ", (query or "").strip().lower())
+    if not q_clean:
+        return True
+    hay = (text or "").lower()
+    if q_clean in hay:
+        return True
+    tokens = extract_query_tokens(q_clean)
+    if not tokens:
+        return False
+    matched = sum(1 for t in tokens if _token_match_weight(t, hay) > 0.0)
+    if len(tokens) <= 2:
+        return matched == len(tokens)
+    return matched >= max(2, (len(tokens) * 2 + 2) // 3)
 
 
 def clean_doi(doi_str: str) -> str:
@@ -264,8 +385,13 @@ def search_crossref_works(
     page: int = 1,
     per_page: int = 20,
 ) -> dict:
-    # Over-fetch slightly so filtering out corrections/stubs still fills the page
-    fetch_rows = min(50, max(per_page + 10, 25))
+    # Over-fetch so filtering corrections, noise pruning, and re-ranking yield focused hits
+    is_multi_token = len(extract_query_tokens(query)) >= 2
+    fetch_rows = (
+        min(60, max(per_page + 20, 45))
+        if (sort_by == "relevance" or is_multi_token)
+        else min(50, max(per_page + 10, 25))
+    )
     params = {
         "query.bibliographic": query,
         "rows": fetch_rows,
@@ -298,7 +424,27 @@ def search_crossref_works(
         if resp.status_code == 200:
             msg = resp.json().get("message", {})
             raw_items = [_format_crossref_work(it) for it in msg.get("items", [])]
-            items = [it for it in raw_items if not _is_noisy_title(it.get("title", ""))][:per_page]
+            items = [it for it in raw_items if not _is_noisy_title(it.get("title", ""))]
+            if sort_by == "relevance":
+                items.sort(
+                    key=lambda it: (
+                        compute_query_relevance(query, it),
+                        1 if (it.get("abstract") or "").strip() else 0,
+                    ),
+                    reverse=True,
+                )
+            elif is_multi_token and items:
+                on_topic = [
+                    it for it in items
+                    if matches_query_text(
+                        query,
+                        f"{it.get('title', '')} {it.get('topic', '')} {it.get('abstract', '')}",
+                    )
+                ]
+                if len(on_topic) >= min(len(items), 5):
+                    on_topic_ids = {id(it) for it in on_topic}
+                    items = on_topic + [it for it in items if id(it) not in on_topic_ids]
+            items = items[:per_page]
             res = {
                 "provider": "crossref",
                 "total": msg.get("total-results", len(items)),
@@ -316,14 +462,24 @@ def search_crossref_works(
     return {"provider": "crossref", "error": error_msg, "total": 0, "page": page, "per_page": per_page, "results": []}
 
 
-def search_arxiv_works(query: str, page: int = 1, per_page: int = 15) -> dict:
+def search_arxiv_works(
+    query: str,
+    sort_by: str = "relevance",
+    page: int = 1,
+    per_page: int = 15,
+) -> dict:
     start = max(0, (page - 1) * per_page)
+    is_relevance = sort_by in ("relevance", "recommended", "quality")
+    fetch_max = min(50, max(per_page + 20, 40)) if is_relevance else per_page
     params = {
         "search_query": f"all:{query}",
         "start": start,
-        "max_results": per_page,
+        "max_results": fetch_max,
     }
-    cache_key = f"arxiv:{urllib.parse.urlencode(sorted(params.items()))}"
+    if sort_by == "newest":
+        params["sortBy"] = "submittedDate"
+        params["sortOrder"] = "descending"
+    cache_key = f"arxiv:{urllib.parse.urlencode(sorted(params.items()))}:{sort_by}:{per_page}"
     cached = _cache_get(cache_key)
     if cached is not None:
         return cached
@@ -383,6 +539,12 @@ def search_arxiv_works(query: str, page: int = 1, per_page: int = 15) -> dict:
                     "domain": "",
                     "source_data": {"display_name": "arXiv", "is_preprint_repository": True, "issn_l": "2331-8422"},
                 })
+            if is_relevance:
+                results.sort(
+                    key=lambda it: compute_query_relevance(query, it),
+                    reverse=True,
+                )
+            results = results[:per_page]
             res = {"provider": "arxiv", "total": total, "page": page, "per_page": per_page, "results": results}
             _cache_set(cache_key, res)
             return res
@@ -540,7 +702,7 @@ def search_papers(
     if provider == "crossref":
         return search_crossref_works(query, year_from=year_from, year_to=year_to, sort_by=sort_by, page=page, per_page=per_page)
     if provider == "arxiv":
-        return search_arxiv_works(query, page=page, per_page=per_page)
+        return search_arxiv_works(query, sort_by=sort_by, page=page, per_page=per_page)
 
     oa_res = search_openalex_works(
         query=query,

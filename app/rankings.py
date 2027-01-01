@@ -456,18 +456,21 @@ def search_venues(
         params = []
 
         query_clean = (query or "").strip()
+        is_issn_query = False
+        fts_tokens = []
         if query_clean:
             issns = extract_issns(query_clean)
             if issns and re.fullmatch(r"[\dXx\-\s,;]+", query_clean):
+                is_issn_query = True
                 placeholders = ",".join("?" for _ in issns)
                 where_clauses.append(
                     f"s.sourceid IN (SELECT sourceid FROM sjr_issn WHERE issn_norm IN ({placeholders}))"
                 )
                 params.extend(issns)
             else:
-                tokens = [t for t in re.findall(r"[a-zA-Z0-9]+", fold_diacritics(query_clean)) if len(t) >= 2]
-                if tokens:
-                    fts_expr = " AND ".join(f'"{t}"*' for t in tokens[:6])
+                fts_tokens = [t for t in re.findall(r"[a-zA-Z0-9]+", fold_diacritics(query_clean)) if len(t) >= 2]
+                if fts_tokens:
+                    fts_expr = " AND ".join(f'"{t}"*' for t in fts_tokens[:6])
                     where_clauses.append("s.sourceid IN (SELECT rowid FROM sjr_fts WHERE sjr_fts MATCH ?)")
                     params.append(fts_expr)
                 else:
@@ -505,10 +508,34 @@ def search_venues(
         }
         order_sql = sort_map.get(sort_by, sort_map["rank"])
 
+        rel_terms = []
+        rel_params = []
+        if query_clean and not is_issn_query:
+            q_norm = normalize_title(query_clean)
+            if q_norm:
+                rel_terms.append(
+                    "(CASE WHEN s.title_norm = ? OR s.title_norm = ? THEN 100 "
+                    "WHEN s.title_norm LIKE ? OR s.title_norm LIKE ? THEN 30 "
+                    "WHEN (' ' || s.title_norm || ' ') LIKE ? THEN 20 ELSE 0 END)"
+                )
+                rel_params.extend([q_norm, f"the {q_norm}", f"{q_norm} %", f"the {q_norm} %", f"% {q_norm} %"])
+            for tok in [t.lower() for t in fts_tokens[:6]]:
+                rel_terms.append(
+                    "(CASE WHEN (' ' || s.title_norm || ' ') LIKE ? THEN 10 "
+                    "WHEN (' ' || s.title_norm || ' ') LIKE ? THEN 5 ELSE 0 END)"
+                )
+                rel_params.extend([f"% {tok} %", f"% {tok}%"])
+
+        effective_order_sql = (
+            f"({' + '.join(rel_terms)}) DESC, {order_sql}"
+            if rel_terms
+            else order_sql
+        )
+
         total = cur.execute(f"SELECT COUNT(*) FROM sjr_sources s {where_sql}", params).fetchone()[0]
         rows = cur.execute(
-            f"SELECT s.* FROM sjr_sources s {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?",
-            [*params, limit, offset],
+            f"SELECT s.* FROM sjr_sources s {where_sql} ORDER BY {effective_order_sql} LIMIT ? OFFSET ?",
+            [*params, *rel_params, limit, offset],
         ).fetchall()
 
         venues = [_format_sjr_row(r, "browse", "exact") for r in rows]

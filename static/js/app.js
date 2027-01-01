@@ -450,6 +450,9 @@ function switchTab(tabId) {
       activeBtn.classList.add('active');
     } else {
       activeBtn.className = 'nav-tab-active';
+      if (typeof activeBtn.scrollIntoView === 'function' && typeof window !== 'undefined' && window.innerWidth <= 1120) {
+        activeBtn.scrollIntoView({ inline: 'center', block: 'nearest' });
+      }
     }
   }
 
@@ -523,14 +526,14 @@ async function loadHomeTopVenues() {
       const qCls = getQuartileBadgeClass(q, null, false);
       return `
         <tr class="hover:bg-[#fafafb] transition cursor-pointer" onclick="inspectVenueModal('${escapeAttr(v.title)}', '${escapeAttr(v.issn)}', '${escapeAttr(v.source_id)}')">
-          <td class="py-3 px-4 font-medium text-[#5c5c5c] whitespace-nowrap">#${v.rank ? v.rank.toLocaleString() : '—'}</td>
-          <td class="py-3 px-4">
+          <td class="py-3 px-3 sm:px-4 font-medium text-[#5c5c5c] whitespace-nowrap">#${v.rank ? v.rank.toLocaleString() : '—'}</td>
+          <td class="py-3 px-3 sm:px-4">
             <div class="font-medium text-[#141314] leading-snug">${escapeHtml(v.title)}</div>
             <div class="text-[11.5px] text-[#5c5c5c] mt-0.5">${escapeHtml(v.publisher || 'Unknown publisher')}${v.open_access ? ' · Open Access' : ''}</div>
           </td>
-          <td class="py-3 px-4 whitespace-nowrap"><span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium ${qCls}">${escapeHtml(q)}</span></td>
-          <td class="py-3 px-4 text-right font-medium text-[#141314]">${v.sjr ?? '—'}</td>
-          <td class="py-3 px-4 text-right text-[#454545]">${v.h_index !== null && v.h_index !== undefined ? v.h_index.toLocaleString() : '—'}</td>
+          <td class="py-3 px-3 sm:px-4 whitespace-nowrap"><span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap ${qCls}">${escapeHtml(q)}</span></td>
+          <td class="py-3 px-3 sm:px-4 text-right font-medium text-[#141314] whitespace-nowrap">${v.sjr ?? '—'}</td>
+          <td class="py-3 px-4 text-right text-[#454545] whitespace-nowrap hidden sm:table-cell">${v.h_index !== null && v.h_index !== undefined ? v.h_index.toLocaleString() : '—'}</td>
         </tr>
       `;
     }).join('');
@@ -841,7 +844,7 @@ function renderDiscoverResults(data) {
   if (results.length === 0) {
     if (data.error) {
       listEl.innerHTML = `
-        <div class="glass-panel p-10 text-center space-y-2 text-[#5c5c5c]">
+        <div class="framed-panel p-10 text-center space-y-2 text-[#5c5c5c]">
           <i data-lucide="alert-triangle" class="w-8 h-8 mx-auto text-[#854d0e]"></i>
           <p class="text-sm font-medium text-[#141314]">Search provider temporarily unavailable</p>
           <p class="text-xs max-w-xl mx-auto break-words">${escapeHtml(data.error)}</p>
@@ -857,7 +860,7 @@ function renderDiscoverResults(data) {
         ? 'Try returning to the previous page, broadening the quartile filter, or adjusting your query.'
         : 'Try broadening the quartile filter, toggling off Scopus Active, or widening the year range.';
       listEl.innerHTML = `
-        <div class="glass-panel p-12 text-center space-y-2 text-[#5c5c5c]">
+        <div class="framed-panel p-12 text-center space-y-2 text-[#5c5c5c]">
           <i data-lucide="search-x" class="w-8 h-8 mx-auto text-[#8e8e96]"></i>
           <p class="text-sm font-medium text-[#141314]">${noResultsTitle}</p>
           <p class="text-xs">${noResultsSub}</p>
@@ -967,12 +970,12 @@ function renderPaperCard(item, idx) {
 
           <!-- Clean Score & Status Block -->
           <div class="flex sm:flex-row md:flex-col items-start md:items-end gap-2.5 shrink-0">
-            <div class="px-4 py-2.5 rounded-2xl border ${scoreColors.border} ${scoreColors.bg} flex items-baseline gap-2.5 tabular-nums">
+            <div class="px-4 py-2.5 rounded-2xl border ${scoreColors.border} ${scoreColors.bg} flex items-baseline gap-2 tabular-nums whitespace-nowrap">
               <span class="font-display text-[28px] font-medium leading-none ${scoreColors.text}">${isUnscored ? '—' : scoreValue}</span>
-              <span class="text-[12px] text-[#5c5c5c]">${isUnscored ? 'Unscored' : '/ 100'}</span>
+              <span class="text-[12px] text-[#5c5c5c] whitespace-nowrap">${isUnscored ? 'Unscored' : '/ 100'}</span>
             </div>
             <div class="flex flex-wrap items-center md:justify-end gap-1.5">
-              <span class="inline-flex items-center px-2.5 h-6 rounded-full text-[11.5px] font-medium ${qBadgeClass}">${escapeHtml(primaryBadgeLabel)}</span>
+              <span class="inline-flex items-center whitespace-nowrap px-2.5 h-6 rounded-full text-[11.5px] font-medium ${qBadgeClass}">${escapeHtml(primaryBadgeLabel)}</span>
               ${scopus.is_indexed
                 ? `<span class="neutral-pill">Scopus ${escapeHtml(String(scopus.latest_year || 'Active'))}</span>`
                 : `<span class="neutral-pill">${scopus.discontinued ? 'Scopus ended' : 'Non-Scopus'}</span>`
@@ -1456,22 +1459,22 @@ async function loadVenues(offset = 0) {
       const cats = (v.categories || []).slice(0, 2).map((c) => `${c.name}${c.quartile ? ` (${c.quartile})` : ''}`).join('; ');
       return `
         <tr class="hover:bg-[#fafafb] transition cursor-pointer" onclick="inspectVenueModal('${escapeAttr(v.title)}', '${escapeAttr(v.issn)}', '${escapeAttr(v.source_id)}')">
-          <td class="py-3.5 px-4 whitespace-nowrap">
+          <td class="py-3 px-3 whitespace-nowrap">
             <div class="font-medium text-[#141314]">${v.rank ? `#${v.rank.toLocaleString()}` : '—'}</div>
             ${formatPercentile(v.percentile, { short: true }) ? `<div class="text-[11px] text-[#5c5c5c]">${escapeHtml(formatPercentile(v.percentile, { short: true }))}</div>` : ''}
           </td>
-          <td class="py-3.5 px-4">
+          <td class="py-3 px-3">
             <div class="font-medium text-[#141314] leading-snug">${escapeHtml(v.title)}</div>
             <div class="text-[11.5px] text-[#5c5c5c] mt-0.5">${escapeHtml(v.publisher || 'Unknown')}${v.country ? ` · ${escapeHtml(v.country)}` : ''}${v.open_access ? ' · Open Access' : ''}</div>
           </td>
-          <td class="py-3.5 px-4"><span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium ${qCls}">${escapeHtml(q)}</span></td>
-          <td class="py-3.5 px-4 text-right font-medium text-[#141314]">${v.sjr ?? '—'}</td>
-          <td class="py-3.5 px-4 text-right text-[#454545]">${v.h_index !== null ? v.h_index.toLocaleString() : '—'}</td>
-          <td class="py-3.5 px-4 text-right text-[#454545]">${v.citations_doc_2years ?? '—'}</td>
-          <td class="py-3.5 px-4 text-[#5c5c5c] whitespace-nowrap">${escapeHtml(v.coverage || String(v.latest_year || ''))}</td>
-          <td class="py-3.5 px-4 text-[#5c5c5c] max-w-[260px] truncate" title="${escapeHtml(cats)}">${escapeHtml(cats || '—')}</td>
-          <td class="py-3.5 px-4 text-right">
-            <button type="button" class="btn-pill-secondary h-7 px-3 text-[11.5px]">View</button>
+          <td class="py-3 px-3 whitespace-nowrap"><span class="inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-full text-[11px] font-medium ${qCls}">${escapeHtml(q)}</span></td>
+          <td class="py-3 px-3 text-right font-medium text-[#141314] whitespace-nowrap">${v.sjr ?? '—'}</td>
+          <td class="py-3 px-3 text-right text-[#454545] whitespace-nowrap hidden sm:table-cell">${v.h_index !== null ? v.h_index.toLocaleString() : '—'}</td>
+          <td class="py-3 px-3 text-right text-[#454545] whitespace-nowrap hidden lg:table-cell">${v.citations_doc_2years ?? '—'}</td>
+          <td class="py-3 px-3 text-[#5c5c5c] whitespace-nowrap hidden md:table-cell">${escapeHtml(v.coverage || String(v.latest_year || ''))}</td>
+          <td class="py-3 px-3 text-[#5c5c5c] max-w-[200px] truncate hidden xl:table-cell" title="${escapeHtml(cats)}">${escapeHtml(cats || '—')}</td>
+          <td class="py-3 px-3 text-right whitespace-nowrap">
+            <button type="button" class="btn-pill-secondary !h-7 !px-3 !text-[11.5px]">View</button>
           </td>
         </tr>
       `;
@@ -1626,7 +1629,7 @@ async function startEvaluation() {
     alert(`Error evaluating paper: ${err.message}`);
   } finally {
     evalBtn.disabled = false;
-    evalBtnText.textContent = 'Generate Evaluation Report';
+    evalBtnText.textContent = 'Generate report';
     loadingIndicator.classList.add('hidden');
   }
 }
@@ -2018,10 +2021,14 @@ function renderGroupsBar() {
   if (!signedIn) return;
 
   const activeGroup = groupsCache.find((g) => String(g.id) === String(activeGroupFilter));
+  const actionsRow = document.getElementById('active-group-actions-row');
   if (descEl) {
-    descEl.textContent = activeGroup && activeGroup.description
-      ? `· ${activeGroup.description}`
-      : (activeGroupFilter === 'ungrouped' ? '· Papers not yet assigned to a topic group' : '');
+    descEl.textContent = activeGroup
+      ? (activeGroup.description ? `${activeGroup.name} · ${activeGroup.description}` : `Active project: ${activeGroup.name}`)
+      : (activeGroupFilter === 'ungrouped' ? 'Viewing papers not yet assigned to a topic project' : '');
+  }
+  if (actionsRow) {
+    actionsRow.classList.toggle('hidden', !activeGroup && activeGroupFilter !== 'ungrouped');
   }
   if (editBtn) editBtn.classList.toggle('hidden', !activeGroup);
   if (archiveBtn) archiveBtn.classList.toggle('hidden', !activeGroup);
@@ -2305,7 +2312,7 @@ function renderLiteratureTable(papers) {
   if (homeSaved && (activeGroupFilter === 'all' || !authState.token)) {
     if (!authState.token) {
       homeSaved.innerHTML = `
-        <div class="text-center py-8 px-4 space-y-2.5">
+        <div class="framed-panel flex-1 flex flex-col items-center justify-center text-center py-10 px-5 space-y-2.5">
           <p class="text-[13.5px] font-medium text-[#141314]">Sign in to sync your review matrix</p>
           <p class="text-[12.5px] text-[#5c5c5c]">Your saved papers and exports are kept private to your account.</p>
           <button type="button" onclick="openAuthModal('login')" class="btn-pill-primary h-8 px-4 text-xs mt-1">Sign in / Create account</button>
@@ -2313,29 +2320,33 @@ function renderLiteratureTable(papers) {
       `;
     } else if (!papers.length) {
       homeSaved.innerHTML = `
-        <div class="text-center py-8 px-4 space-y-2.5">
+        <div class="framed-panel flex-1 flex flex-col items-center justify-center text-center py-10 px-5 space-y-2.5">
           <p class="text-[13.5px] font-medium text-[#141314]">No saved papers yet</p>
           <p class="text-[12.5px] text-[#5c5c5c]">Search above or evaluate a PDF, screenshot, or DOI to start building your review matrix.</p>
           <button type="button" onclick="switchTab('evaluator')" class="btn-pill-secondary h-8 px-4 text-xs mt-1">Evaluate input</button>
         </div>
       `;
     } else {
-      homeSaved.innerHTML = papers.slice(0, 5).map((p) => {
-        const q = p.scimago_quartile || '—';
-        const qCls = getQuartileBadgeClass(q, null, false);
-        return `
-          <div onclick="viewPaperDetails(${p.id})" class="framed-panel hover:border-[#ccccd2] p-3.5 cursor-pointer transition space-y-1.5">
-            <div class="text-[13px] font-medium text-[#141314] leading-snug line-clamp-2">${escapeHtml(p.title)}</div>
-            <div class="flex items-center justify-between gap-2 text-[11.5px] text-[#5c5c5c]">
-              <span class="truncate">${escapeHtml(p.journal || 'Unknown venue')}${p.year ? ` · ${escapeHtml(p.year)}` : ''}</span>
-              <div class="flex items-center gap-1.5 shrink-0">
-                ${p.group_name ? `<span class="neutral-pill !h-[20px] !px-2 !text-[10.5px] max-w-[110px] truncate">${escapeHtml(p.group_name)}</span>` : ''}
-                <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium ${qCls}">${escapeHtml(q)}</span>
+      homeSaved.innerHTML = `
+        <div class="framed-panel divide-y divide-[#ececef] flex-1">
+          ${papers.slice(0, 5).map((p) => {
+            const q = p.scimago_quartile || '—';
+            const qCls = getQuartileBadgeClass(q, null, false);
+            return `
+              <div onclick="viewPaperDetails(${p.id})" class="hover:bg-[#fafafb] p-3.5 cursor-pointer transition space-y-1.5">
+                <div class="text-[13px] font-medium text-[#141314] leading-snug line-clamp-2">${escapeHtml(p.title)}</div>
+                <div class="flex items-center justify-between gap-2 text-[11.5px] text-[#5c5c5c]">
+                  <span class="truncate">${escapeHtml(p.journal || 'Unknown venue')}${p.year ? ` · ${escapeHtml(p.year)}` : ''}</span>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    ${p.group_name ? `<span class="neutral-pill !h-[20px] !px-2 !text-[10.5px] max-w-[110px] truncate">${escapeHtml(p.group_name)}</span>` : ''}
+                    <span class="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-full text-[10.5px] font-medium ${qCls}">${escapeHtml(q)}</span>
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
-        `;
-      }).join('');
+            `;
+          }).join('')}
+        </div>
+      `;
     }
   }
 
@@ -2384,34 +2395,34 @@ function renderLiteratureTable(papers) {
     const qColor = getQuartileBadgeClass(quartile, null, false);
     const isChecked = selectedCompareIds.has(Number(p.id));
     return `
-      <tr class="hover:bg-[#fafafb] transition">
+      <tr class="hover:bg-[#fafafb] transition align-top">
         <td class="py-3.5 px-2.5 text-center">
           <input type="checkbox" ${isChecked ? 'checked' : ''} onchange="toggleCompareSelection(${p.id}, this.checked)" aria-label="Select ${escapeAttr(p.title)} to compare">
         </td>
-        <td class="py-3.5 px-3.5 text-center text-[#5c5c5c]">${index + 1}</td>
-        <td class="py-3.5 px-3.5 max-w-[260px]">
+        <td class="py-3.5 px-3 text-center text-[#5c5c5c]">${index + 1}</td>
+        <td class="py-3.5 px-3 max-w-[230px]">
           <div class="font-medium text-[#141314] line-clamp-2 leading-snug" title="${escapeHtml(p.title)}">${escapeHtml(p.title)}</div>
           <div class="flex items-center gap-1.5 mt-1.5">
-            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium ${qColor}">${escapeHtml(quartile)}</span>
-            <span class="text-[11px] text-[#5c5c5c] truncate max-w-[140px]">${escapeHtml(p.credibility_score || '')}</span>
+            <span class="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-full text-[10.5px] font-medium ${qColor}">${escapeHtml(quartile)}</span>
+            <span class="text-[11px] text-[#5c5c5c] truncate max-w-[130px]">${escapeHtml(p.credibility_score || '')}</span>
           </div>
         </td>
-        <td class="py-3.5 px-3.5">
+        <td class="py-3.5 px-3">
           <select class="group-inline-select" onchange="assignPaperGroup(${p.id}, this.value)" aria-label="Topic group for ${escapeAttr(p.title)}">
             ${buildGroupOptionsHtml(p.group_id)}
           </select>
         </td>
-        <td class="py-3.5 px-3.5 text-[#454545] max-w-[160px]"><div class="line-clamp-2" title="${escapeHtml(p.author)}">${escapeHtml(p.author)}</div></td>
-        <td class="py-3.5 px-3.5 max-w-[170px]"><div class="line-clamp-2 font-medium text-[#141314]" title="${escapeHtml(p.journal)}">${escapeHtml(p.journal)}</div></td>
-        <td class="py-3.5 px-3.5 text-center text-[#454545]">${escapeHtml(p.year || '')}</td>
-        <td class="py-3.5 px-3.5 text-[11.5px] text-[#1e40af] max-w-[140px] truncate">
+        <td class="py-3.5 px-3 text-[#454545] max-w-[140px]"><div class="line-clamp-2" title="${escapeHtml(p.author)}">${escapeHtml(p.author)}</div></td>
+        <td class="py-3.5 px-3 max-w-[155px]"><div class="line-clamp-2 font-medium text-[#141314]" title="${escapeHtml(p.journal)}">${escapeHtml(p.journal)}</div></td>
+        <td class="py-3.5 px-3 text-center text-[#454545] whitespace-nowrap">${escapeHtml(p.year || '')}</td>
+        <td class="py-3.5 px-3 text-[11.5px] text-[#1e40af] max-w-[130px] truncate">
           ${p.doi ? `<a href="https://doi.org/${encodeURIComponent(p.doi)}" target="_blank" class="hover:underline truncate block" title="${escapeHtml(p.doi)}">${escapeHtml(p.doi)}</a>` : '<span class="text-[#8e8e96]">—</span>'}
         </td>
-        <td class="py-3.5 px-3.5 text-[#454545] max-w-[240px]"><div class="line-clamp-3 text-[12px] leading-relaxed">${escapeHtml(p.methodology || '—')}</div></td>
-        <td class="py-3.5 px-3.5 text-[#454545] max-w-[240px]"><div class="line-clamp-3 text-[12px] leading-relaxed">${escapeHtml(p.result || '—')}</div></td>
-        <td class="py-3.5 px-3.5 text-[#454545] max-w-[200px]"><div class="line-clamp-3 text-[12px] leading-relaxed">${escapeHtml(p.limitations || '—')}</div></td>
-        <td class="py-3.5 px-3.5 text-[#454545] max-w-[190px]"><div class="line-clamp-3 text-[12px] leading-relaxed">${escapeHtml(p.relevance || '—')}</div></td>
-        <td class="py-3.5 px-3.5 text-right whitespace-nowrap">
+        <td class="py-3.5 px-3 text-[#454545] max-w-[200px]"><div class="line-clamp-3 text-[12px] leading-relaxed">${escapeHtml(p.methodology || '—')}</div></td>
+        <td class="py-3.5 px-3 text-[#454545] max-w-[200px]"><div class="line-clamp-3 text-[12px] leading-relaxed">${escapeHtml(p.result || '—')}</div></td>
+        <td class="py-3.5 px-3 text-[#454545] max-w-[180px]"><div class="line-clamp-3 text-[12px] leading-relaxed">${escapeHtml(p.limitations || '—')}</div></td>
+        <td class="py-3.5 px-3 text-[#454545] max-w-[175px]"><div class="line-clamp-3 text-[12px] leading-relaxed">${escapeHtml(p.relevance || '—')}</div></td>
+        <td class="py-3.5 px-3 text-right whitespace-nowrap matrix-sticky-col">
           <div class="inline-flex items-center gap-1">
             <button onclick="viewPaperDetails(${p.id})" title="View Full Report" class="w-7 h-7 rounded-full border border-[#e0e0e4] bg-[#fcfcfd] hover:bg-[#f4f3f4] inline-flex items-center justify-center text-[#454545] hover:text-[#141314] transition"><i data-lucide="eye" class="w-3.5 h-3.5"></i></button>
             <button onclick="deletePaperRow(${p.id})" title="Delete Row" class="w-7 h-7 rounded-full border border-[#e0e0e4] bg-[#fcfcfd] hover:bg-[#fef2f2] hover:border-[#f3c8c8] inline-flex items-center justify-center text-[#5c5c5c] hover:text-[#991b1b] transition"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
@@ -2428,23 +2439,25 @@ function filterTable() {
   const query = (document.getElementById('table-search-input')?.value || '').toLowerCase().trim();
   const qFilter = document.getElementById('table-quartile-filter')?.value || 'all';
   const sortMode = document.getElementById('table-sort-select')?.value || 'newest';
+  const qTokens = query ? query.split(/\s+/).filter(Boolean) : [];
 
   let list = papersCache.filter((p) => {
     if (qFilter && qFilter !== 'all' && (p.scimago_quartile || '') !== qFilter) {
       return false;
     }
-    if (!query) return true;
-    return (
-      (p.title || '').toLowerCase().includes(query) ||
-      (p.author || '').toLowerCase().includes(query) ||
-      (p.journal || '').toLowerCase().includes(query) ||
-      (p.group_name || '').toLowerCase().includes(query) ||
-      (p.tags || '').toLowerCase().includes(query) ||
-      (p.notes || '').toLowerCase().includes(query) ||
-      (p.methodology || '').toLowerCase().includes(query) ||
-      (p.result || '').toLowerCase().includes(query) ||
-      (p.relevance || '').toLowerCase().includes(query)
-    );
+    if (!qTokens.length) return true;
+    const hay = [
+      p.title,
+      p.author,
+      p.journal,
+      p.group_name,
+      p.tags,
+      p.notes,
+      p.methodology,
+      p.result,
+      p.relevance,
+    ].map((v) => (v || '').toLowerCase()).join(' ');
+    return qTokens.every((tok) => hay.includes(tok));
   });
 
   if (sortMode === 'year_desc') {
@@ -2778,7 +2791,7 @@ function renderWorkspacePlan() {
   const maxPapersLabel = limits.max_papers ? `/${limits.max_papers}` : '';
   const maxProjectsLabel = limits.max_projects ? `/${limits.max_projects}` : '';
 
-  badgeEl.textContent = `${plan.name} (${plan.price_display || '₹0/month'}) · ${usage.papers_used ?? 0}${maxPapersLabel} papers · ${usage.projects_used ?? 0}${maxProjectsLabel} projects`;
+  badgeEl.textContent = `${plan.name} · ${usage.papers_used ?? 0}${maxPapersLabel} papers · ${usage.projects_used ?? 0}${maxProjectsLabel} projects`;
   badgeEl.classList.remove('hidden');
 
   upgradeBtn.textContent = plan.id === 'researcher' ? 'Manage Plan' : 'Upgrade Plan';
@@ -3228,7 +3241,7 @@ async function loadProjectsView() {
               <div class="space-y-1">
                 <div class="flex items-center justify-between gap-2">
                   <h3 class="font-display text-[15.5px] font-medium text-[#141314]">${escapeHtml(g.name)}</h3>
-                  <span class="neutral-pill tabular-nums">${g.paper_count} papers</span>
+                  <span class="neutral-pill tabular-nums shrink-0">${g.paper_count} paper${g.paper_count === 1 ? '' : 's'}</span>
                 </div>
                 <p class="text-xs text-[#5c5c5c]">${escapeHtml(g.description || 'No project notes added.')}</p>
                 ${g.is_archived ? '<span class="neutral-pill !text-[10px]">Archived</span>' : ''}
@@ -3297,7 +3310,7 @@ async function runGapAnalysis(groupId = null) {
         <div class="framed-panel p-4 space-y-2">
           <h4 class="font-display font-medium text-[#141314]">Inferred Cross-Study Observations (${(a.inferred_cross_study_observations || []).length})</h4>
           ${(a.inferred_cross_study_observations || []).length
-            ? a.inferred_cross_study_observations.map((obs) => `<div class="text-xs text-[#854d0e] bg-[#fefce8] rounded-lg p-2.5">${escapeHtml(obs.observation)}</div>`).join('')
+            ? a.inferred_cross_study_observations.map((obs) => `<div class="text-xs text-[#854d0e] bg-[#fef9ec] border border-[#ead7a3] rounded-lg p-2.5">${escapeHtml(obs.observation)}</div>`).join('')
             : '<p class="text-xs text-[#5c5c5c]">No cross-study corpus gaps flagged.</p>'
           }
         </div>
@@ -3439,9 +3452,12 @@ async function openCompareSelectedModal() {
       { label: 'Relevance', key: (p) => p.relevance || 'Not recorded' },
     ];
 
+    const gridColsMap = { 1: 'md:grid-cols-1', 2: 'md:grid-cols-2', 3: 'md:grid-cols-3', 4: 'md:grid-cols-4' };
+    const gridColsCls = gridColsMap[Math.min(Math.max(compared.length, 1), 4)] || 'md:grid-cols-2';
+
     contentEl.innerHTML = `
       <div class="space-y-4 text-[13px]">
-        <div class="grid grid-cols-1 md:grid-cols-${Math.min(compared.length, 4)} gap-3">
+        <div class="grid grid-cols-1 ${gridColsCls} gap-3">
           ${compared.map((p) => `
             <div class="bg-[#f4f3f4] rounded-2xl p-3.5 space-y-1">
               <div class="font-medium text-[#141314] leading-snug">${escapeHtml(p.title)}</div>
@@ -3454,7 +3470,7 @@ async function openCompareSelectedModal() {
           ${rows.map((row) => `
             <div class="framed-panel overflow-hidden">
               <div class="framed-head"><span>${escapeHtml(row.label)}</span></div>
-              <div class="p-4 grid grid-cols-1 md:grid-cols-${Math.min(compared.length, 4)} gap-4">
+              <div class="p-4 grid grid-cols-1 ${gridColsCls} gap-4">
                 ${compared.map((p) => `
                   <div class="space-y-1">
                     <div class="text-[11px] font-medium text-[#5c5c5c] line-clamp-1">${escapeHtml(p.title)}</div>
@@ -3510,7 +3526,7 @@ function handleInitialUrlParams() {
       const qEl = document.getElementById('discover-query-input');
       if (qEl) {
         qEl.value = q;
-        searchPapers(true);
+        executePaperSearch();
       }
     }
   } catch (_) {

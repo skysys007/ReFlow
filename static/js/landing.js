@@ -27,6 +27,23 @@
   if (mobileThemeBtn) mobileThemeBtn.addEventListener('click', toggleLandingTheme);
 
   const header = document.querySelector('.site-header');
+  const navLinks = document.querySelectorAll('.header-nav a');
+  const syncActiveNavHash = () => {
+    const hash = window.location.hash;
+    navLinks.forEach((link) => {
+      const href = link.getAttribute('href') || '';
+      link.classList.toggle('active', Boolean(hash && href === hash));
+    });
+  };
+  navLinks.forEach((link) => {
+    link.addEventListener('click', () => {
+      navLinks.forEach((l) => l.classList.remove('active'));
+      link.classList.add('active');
+    });
+  });
+  window.addEventListener('hashchange', syncActiveNavHash);
+  syncActiveNavHash();
+
   const onScroll = () => {
     if (!header) return;
     header.classList.toggle('scrolled', window.scrollY > 8);
@@ -58,6 +75,18 @@
         menuBtn.focus();
       }
     });
+
+    document.addEventListener('click', (e) => {
+      if (drawer.classList.contains('open') && !drawer.contains(e.target) && !menuBtn.contains(e.target)) {
+        setDrawer(false);
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      if (window.innerWidth > 980 && drawer.classList.contains('open')) {
+        setDrawer(false);
+      }
+    });
   }
 
   // Interactive Hero Browser Mockup tabs
@@ -77,13 +106,21 @@
     });
   });
 
-  // Interactive Hero filter chips
-  document.querySelectorAll('.hero-media .chip').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      const selected = chip.classList.toggle('selected');
-      chip.setAttribute('aria-pressed', String(selected));
+  // Interactive Hero Search Bar: submit straight into the workspace Discover workflow
+  const paperForm = document.getElementById('hero-paper-search-form');
+  const paperInput = document.getElementById('hero-paper-query');
+  if (paperForm && paperInput) {
+    paperForm.addEventListener('submit', (e) => {
+      const query = paperInput.value.trim();
+      if (!query) {
+        e.preventDefault();
+        paperInput.focus();
+        return;
+      }
+      e.preventDefault();
+      window.location.href = `/?tab=discover&q=${encodeURIComponent(query)}`;
     });
-  });
+  }
 
   // Interactive Multimodal Ingestion mode switcher (Feature 2)
   const ingestData = {

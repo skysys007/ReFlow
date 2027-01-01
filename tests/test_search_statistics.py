@@ -1,10 +1,13 @@
 import json
 import subprocess
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
+import app.academic_api as academic_mod
+import app.directory as dir_mod
 import app.server as server_mod
 
 
@@ -394,6 +397,387 @@ vm.runInContext(code, context);
   assert.strictEqual(elements['discover-summary-pills'].innerHTML, '');
   assert.strictEqual(elements['discover-empty-state'].classList.contains('hidden'), false);
 })();
+"""
+        proc = subprocess.run(["node", "-e", js_harness], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"Node harness failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+
+    def test_recommended_sort_prioritizes_query_relevance_over_offtopic_quartile(self):
+        on_topic = _make_paper(1, is_oa=True, year="2023", cited_by=18)
+        on_topic["title"] = "Vision Transformers for Medical Imaging Triage"
+        on_topic["abstract"] = "A transformer architecture for automated radiology triage in emergency departments."
+        on_topic["topic"] = "Medical Imaging"
+
+        off_topic = _make_paper(0, is_oa=True, year="2025", cited_by=250)
+        off_topic["title"] = "Music During Medical Imaging Should Complement Brief Anxiety Triage"
+        off_topic["abstract"] = "Acoustic interventions reduce patient anxiety during hospital imaging visits."
+        off_topic["topic"] = "Patient Care"
+
+        quality_map = {
+            on_topic["title"]: _make_quality("Q2", scopus_indexed=True, score=62),
+            off_topic["title"]: _make_quality("Q1", scopus_indexed=True, core_rank="A*", score=96),
+        }
+
+        def fake_search_papers(**kwargs):
+            return {
+                "provider": "crossref",
+                "total": 2,
+                "page": kwargs["page"],
+                "per_page": kwargs["per_page"],
+                "results": [off_topic, on_topic],
+            }
+
+        with patch.object(server_mod, "search_papers", side_effect=fake_search_papers), \
+             patch.object(server_mod, "batch_fetch_openalex_sources", return_value={}), \
+             patch.object(server_mod, "evaluate_paper_quality", side_effect=lambda p, oa_source_override=None: dict(quality_map[p["title"]])):
+            resp = self.client.get(
+                "/api/papers/search?q=transformer+medical+imaging+triage&sort_by=recommended&per_page=10&page=1"
+            )
+
+        self.assertEqual(resp.status_code, 200, resp.text)
+        titles = [item["paper"]["title"] for item in resp.json()["results"]]
+        self.assertEqual(titles[0], "Vision Transformers for Medical Imaging Triage")
+
+    def test_crossref_fallback_reranks_relevant_title_first(self):
+        fake_response = MagicMock()
+        fake_response.status_code = 200
+        fake_response.json.return_value = {
+            "message": {
+                "total-results": 2,
+                "items": [
+                    {
+                        "title": ["Music During Medical Imaging Should Complement Brief Anxiety Triage"],
+                        "DOI": "10.1000/offtopic",
+                        "author": [{"given": "Ada", "family": "Lovelace"}],
+                        "container-title": ["Radiology Review"],
+                        "issued": {"date-parts": [[2024]]},
+                        "abstract": "Hospital anxiety reduction before imaging.",
+                        "is-referenced-by-count": 80,
+                    },
+                    {
+                        "title": ["Transformers for Medical Imaging Triage in Acute Care"],
+                        "DOI": "10.1000/ontopic",
+                        "author": [{"given": "Alan", "family": "Turing"}],
+                        "container-title": ["Medical AI Journal"],
+                        "issued": {"date-parts": [[2024]]},
+                        "abstract": "Vision transformer model trained on clinical triage scans.",
+                        "is-referenced-by-count": 25,
+                    },
+                ],
+            }
+        }
+
+        academic_mod._CACHE.clear()
+        with patch.object(academic_mod.requests, "get", return_value=fake_response):
+            res = academic_mod.search_crossref_works(
+                "transformer medical imaging triage",
+                sort_by="relevance",
+                page=1,
+                per_page=10,
+            )
+
+        self.assertEqual(len(res["results"]), 2)
+        self.assertEqual(
+            res["results"][0]["title"],
+            "Transformers for Medical Imaging Triage in Acute Care",
+        )
+
+    def test_directory_papers_empty_numeric_params_and_multiword_match(self):
+        remote_paper = _make_paper(101, is_oa=True, year="2024", cited_by=42)
+        remote_paper["title"] = "Vision Transformers for Rapid Medical Imaging Triage"
+        remote_paper["abstract"] = "Evaluated across emergency cohorts."
+        remote_paper["doi"] = "10.1000/triage.2024"
+
+        with patch.object(
+            dir_mod,
+            "search_papers",
+            return_value={"provider": "openalex", "results": [remote_paper]},
+        ):
+            resp = self.client.get(
+                "/papers?q=transformer+medical+imaging+triage&topic=&quartile=&core_rank=&year_from=&min_citations=&sort_by=citations"
+            )
+
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertIn("Vision Transformers for Rapid Medical Imaging Triage", resp.text)
+
+    def test_frontend_initial_url_query_triggers_discover_search(self):
+        js_harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+function makeEl(id) {
+  const classes = new Set();
+  return {
+    id,
+    value: '',
+    checked: false,
+    disabled: false,
+    textContent: '',
+    innerHTML: '',
+    selectedIndex: 0,
+    options: [{ text: 'Recommended' }],
+    attributes: {},
+    style: {},
+    classList: {
+      add: (...c) => c.forEach(x => classes.add(x)),
+      remove: (...c) => c.forEach(x => classes.delete(x)),
+      toggle: (c, force) => {
+        if (force === undefined) {
+          if (classes.has(c)) { classes.delete(c); return false; }
+          classes.add(c); return true;
+        }
+        if (force) classes.add(c); else classes.delete(c);
+        return force;
+      },
+      contains: (c) => classes.has(c),
+    },
+    setAttribute: function(k, v) { this.attributes[k] = String(v); },
+    removeAttribute: function(k) { delete this.attributes[k]; },
+    addEventListener: () => {},
+    scrollIntoView: () => {},
+  };
+}
+
+const elements = {};
+const ids = [
+  'discover-query-input', 'discover-search-btn', 'discover-empty-state',
+  'discover-summary-bar', 'discover-result-count', 'discover-provider-pill',
+  'discover-scope-note', 'discover-summary-pills', 'discover-results-list',
+  'discover-pagination', 'discover-loading', 'prev-page-btn', 'next-page-btn',
+  'discover-page-info', 'filter-scopus-only', 'filter-oa-only', 'filter-no-preprints',
+  'filter-core-only', 'filter-quartile', 'filter-sort', 'filter-provider',
+  'filter-year-from', 'filter-year-to', 'discover-filters-badge',
+  'discover-filters-summary', 'discover-filters-reset-btn',
+  'tab-discover', 'nav-btn-discover'
+];
+for (const id of ids) elements[id] = makeEl(id);
+elements['filter-core-only'].checked = true;
+elements['filter-quartile'].value = 'all';
+elements['filter-sort'].value = 'recommended';
+elements['filter-provider'].value = 'auto';
+
+const fetchedUrls = [];
+const context = {
+  console,
+  setTimeout,
+  setImmediate,
+  AbortController: class { constructor() { this.signal = { aborted: false }; } abort() { this.signal.aborted = true; } },
+  URLSearchParams,
+  document: {
+    getElementById: (id) => elements[id] || null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+    documentElement: { classList: { contains: () => false, toggle: () => {} } },
+  },
+  window: {
+    location: { search: '?tab=discover&q=hypertension', pathname: '/', hash: '' },
+    history: { replaceState: () => {} },
+    scrollTo: () => {},
+  },
+  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  lucide: { createIcons: () => {} },
+  alert: () => {},
+  fetch: (url) => {
+    fetchedUrls.push(url);
+    return Promise.resolve({
+      ok: true,
+      json: async () => ({
+        success: true,
+        provider: 'openalex',
+        provider_total: 1,
+        provider_total_is_filtered: true,
+        candidate_pool_count: 1,
+        filtered_candidate_count: 1,
+        displayed_count: 1,
+        has_post_filter: false,
+        has_more: false,
+        summary: { count: 1, q1: 1, q2: 0, q3: 0, q4: 0, scopus_active: 1, open_access: 1 },
+        results: [],
+      }),
+    });
+  },
+};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync('static/js/app.js', 'utf8'), context);
+
+(async () => {
+  await context.handleInitialUrlParams();
+  assert.strictEqual(elements['discover-query-input'].value, 'hypertension');
+  assert.ok(fetchedUrls.some(u => u.includes('/api/papers/search?') && u.includes('q=hypertension')));
+})();
+"""
+        proc = subprocess.run(["node", "-e", js_harness], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"Node harness failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+
+    def test_relevance_sort_prioritizes_lexical_match_over_citations(self):
+        exact = _make_paper(1, is_oa=True, year="2023", cited_by=12)
+        exact["title"] = "Transformer Networks for Medical Imaging Triage"
+        exact["abstract"] = "Triage workflow using vision transformers."
+
+        loose = _make_paper(0, is_oa=True, year="2024", cited_by=900)
+        loose["title"] = "Medical Practice and Emergency Care"
+        loose["abstract"] = "Broad clinical review of hospital care."
+
+        def fake_search_papers(**kwargs):
+            return {
+                "provider": "openalex",
+                "total": 2,
+                "page": kwargs["page"],
+                "per_page": kwargs["per_page"],
+                "results": [loose, exact],
+            }
+
+        with patch.object(server_mod, "search_papers", side_effect=fake_search_papers), \
+             patch.object(server_mod, "batch_fetch_openalex_sources", return_value={}), \
+             patch.object(server_mod, "evaluate_paper_quality", side_effect=lambda p, oa_source_override=None: _make_quality("Q1")):
+            resp = self.client.get(
+                "/api/papers/search?q=transformer+medical+imaging+triage&sort_by=relevance&per_page=10&page=1"
+            )
+
+        self.assertEqual(resp.status_code, 200, resp.text)
+        titles = [item["paper"]["title"] for item in resp.json()["results"]]
+        self.assertEqual(titles[0], "Transformer Networks for Medical Imaging Triage")
+
+    def test_arxiv_search_reranks_relevant_title_first(self):
+        atom_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
+  <opensearch:totalResults>2</opensearch:totalResults>
+  <entry>
+    <id>http://arxiv.org/abs/2501.00001</id>
+    <published>2025-01-02T00:00:00Z</published>
+    <title>General Survey on Clinical Workflows</title>
+    <summary>Mentions triage in one hospital case.</summary>
+    <author><name>Ada Lovelace</name></author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2501.00002</id>
+    <published>2025-01-03T00:00:00Z</published>
+    <title>Transformer Models for Medical Imaging Triage</title>
+    <summary>Automated radiology triage using vision transformers.</summary>
+    <author><name>Alan Turing</name></author>
+  </entry>
+</feed>"""
+        fake_response = MagicMock()
+        fake_response.status_code = 200
+        fake_response.text = atom_xml
+
+        academic_mod._CACHE.clear()
+        with patch.object(academic_mod.requests, "get", return_value=fake_response):
+            res = academic_mod.search_arxiv_works(
+                "transformer medical imaging triage",
+                sort_by="relevance",
+                page=1,
+                per_page=10,
+            )
+
+        self.assertEqual(len(res["results"]), 2)
+        self.assertEqual(res["results"][0]["title"], "Transformer Models for Medical Imaging Triage")
+
+    def test_venue_and_conference_searches_prioritize_title_and_acronym_matches(self):
+        sci_resp = self.client.get("/api/venues/search?q=Science&limit=5").json()
+        self.assertTrue(sci_resp["venues"])
+        self.assertEqual(sci_resp["venues"][0]["title"], "Science")
+
+        img_resp = self.client.get("/api/venues/search?q=Medical+Imaging&limit=5").json()
+        self.assertTrue(img_resp["venues"])
+        self.assertIn("medical imaging", img_resp["venues"][0]["title"].lower())
+
+        chi_resp = self.client.get("/api/directory/conferences?q=CHI&per_page=5").json()
+        self.assertTrue(chi_resp["conferences"])
+        self.assertEqual((chi_resp["conferences"][0].get("acronym") or "").upper(), "CHI")
+
+        multi_conf = self.client.get("/api/directory/conferences?q=neural+information&per_page=5").json()
+        self.assertTrue(multi_conf["conferences"])
+        self.assertTrue(any("neurips" in (c.get("acronym") or "").lower() for c in multi_conf["conferences"]))
+
+    def test_landing_interactive_uses_single_workflow_search_bar_and_table_token_filter(self):
+        landing_html = Path("static/landing.html").read_text(encoding="utf-8")
+        self.assertIn('id="hero-paper-search-form"', landing_html)
+        self.assertNotIn('id="hero-venue-search-form"', landing_html)
+        self.assertNotIn('data-hero-filter=', landing_html)
+
+        js_harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+let lastNav = null;
+const docListeners = {};
+const landingForm = {
+  listeners: {},
+  addEventListener: function(evt, fn) { this.listeners[evt] = fn; },
+};
+const landingInput = { value: '  federated healthcare  ', focusCalled: false, focus: function() { this.focusCalled = true; } };
+
+const landingCtx = {
+  window: {
+    location: { hash: '' },
+    addEventListener: () => {},
+    matchMedia: () => ({ matches: false }),
+    set href(v) {},
+  },
+  localStorage: { getItem: () => null, setItem: () => {} },
+  document: {
+    documentElement: { classList: { contains: () => false, toggle: () => {} } },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: (e, fn) => { docListeners[e] = fn; },
+    getElementById: (id) => {
+      if (id === 'hero-paper-search-form') return landingForm;
+      if (id === 'hero-paper-query') return landingInput;
+      return null;
+    },
+  },
+};
+Object.defineProperty(landingCtx.window.location, 'href', {
+  set: (v) => { lastNav = v; },
+  get: () => '',
+});
+landingCtx.window.encodeURIComponent = encodeURIComponent;
+landingCtx.encodeURIComponent = encodeURIComponent;
+
+vm.createContext(landingCtx);
+vm.runInContext(fs.readFileSync('static/js/landing.js', 'utf8'), landingCtx);
+assert.ok(typeof landingForm.listeners.submit === 'function');
+landingForm.listeners.submit({ preventDefault: () => {} });
+assert.strictEqual(lastNav, '/?tab=discover&q=federated%20healthcare');
+
+// Also check saved matrix filterTable supports tokens split across title and methodology
+const tableInput = { value: 'transformer cohorts' };
+const tbody = { innerHTML: '' };
+const countEl = { textContent: '' };
+const stubEls = {
+  'table-search-input': tableInput,
+  'table-quartile-filter': { value: 'all' },
+  'table-sort-select': { value: 'newest' },
+  'literature-table-body': tbody,
+  'table-row-count': countEl,
+  'nav-count-badge': { textContent: '' },
+  'kpi-saved-papers': { textContent: '' },
+  'compare-selected-btn': { textContent: '', disabled: true },
+  'compare-select-all': { checked: false },
+};
+const appCtx = {
+  console,
+  setTimeout,
+  AbortController: class { constructor() { this.signal = {}; } abort() {} },
+  document: {
+    getElementById: (id) => stubEls[id] || null,
+    addEventListener: () => {},
+    documentElement: { classList: { contains: () => false, toggle: () => {} } },
+  },
+  window: {},
+  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  lucide: { createIcons: () => {} },
+};
+vm.createContext(appCtx);
+vm.runInContext(fs.readFileSync('static/js/app.js', 'utf8'), appCtx);
+vm.runInContext(`authState.token = 'test-token'; papersCache = [
+  { id: 1, title: 'Vision Transformer Review', author: 'A', journal: 'J', methodology: 'Evaluated on multi-site cohorts', scimago_quartile: 'Q1' },
+  { id: 2, title: 'Unrelated Study', author: 'B', journal: 'J2', methodology: 'Single center', scimago_quartile: 'Q2' }
+]; filterTable();`, appCtx);
+assert.ok(tbody.innerHTML.includes('Vision Transformer Review'));
+assert.ok(!tbody.innerHTML.includes('Unrelated Study'));
 """
         proc = subprocess.run(["node", "-e", js_harness], capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, f"Node harness failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")

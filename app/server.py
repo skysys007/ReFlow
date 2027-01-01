@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .academic_api import batch_fetch_openalex_sources, search_papers
+from .academic_api import batch_fetch_openalex_sources, compute_query_relevance, search_papers
 from .auth import (
     create_access_token,
     create_download_token,
@@ -401,7 +401,7 @@ def discover_papers(
         and (open_access_only or exclude_preprints or (provider == "arxiv" and (year_from or year_to)))
     )
     has_post_filter = has_local_filter or has_provider_gap_filter
-    needs_rerank = sort_by in ("recommended", "quality")
+    needs_rerank = sort_by in ("recommended", "relevance", "quality")
     use_two_page_window = (not has_post_filter) and needs_rerank and (per_page * 2 <= 40)
 
     if use_two_page_window:
@@ -489,44 +489,57 @@ def discover_papers(
             reverse=True,
         )
     elif sort_by == "recommended":
-        # Balanced default: keep search relevance primary while surfacing strong,
-        # peer-reviewed papers with abstracts and complete metadata.
+        # Keep query relevance primary while breaking ties with venue quality and complete metadata.
         def _recommended_score(indexed_item):
             idx, item = indexed_item
             paper = item["paper"]
             quality = item["quality"]
-            rel_pts = max(0.0, 40.0 - idx * 1.0)
+            lex_pts = compute_query_relevance(q, paper)
+            rel_pts = max(0.0, 20.0 - idx * 0.5)
             q_val = quality.get("quality_score")
-            q_pts = (float(q_val) * 0.50) if q_val is not None else 8.0
+            q_pts = (float(q_val) * 0.28) if q_val is not None else 4.0
             bonus = 0.0
             if (paper.get("abstract") or "").strip():
-                bonus += 6.0
+                bonus += 4.0
             if paper.get("author") and paper.get("author") != "Unknown Authors":
-                bonus += 3.0
+                bonus += 2.0
             if (quality.get("scopus") or {}).get("is_indexed"):
-                bonus += 5.0
+                bonus += 3.0
             if (quality.get("core_conference") or {}).get("rank") in ("A*", "A"):
-                bonus += 8.0
+                bonus += 5.0
             try:
                 yr = int(paper.get("year") or 0)
             except (TypeError, ValueError):
                 yr = 0
             if yr >= 2020:
-                bonus += 6.0
+                bonus += 4.0
             elif yr >= 2015:
-                bonus += 3.0
+                bonus += 2.0
             cites = int(paper.get("cited_by_count") or 0)
             if (quality.get("scimago") or {}).get("best_quartile") in (None, "Unranked") and not (quality.get("core_conference") or {}).get("rank"):
                 if cites < 5:
-                    bonus -= 14.0
+                    bonus -= 10.0
             if quality.get("is_preprint"):
-                bonus -= 6.0
+                bonus -= 8.0
             if paper.get("is_retracted"):
-                bonus -= 50.0
-            return (rel_pts + q_pts + bonus, cites)
+                bonus -= 60.0
+            return (lex_pts + rel_pts + q_pts + bonus, cites)
 
         enriched = [
             item for _, item in sorted(enumerate(enriched), key=_recommended_score, reverse=True)
+        ]
+    elif sort_by == "relevance":
+        # Pure lexical query relevance first, using provider rank and citations only to break ties.
+        def _relevance_score(indexed_item):
+            idx, item = indexed_item
+            paper = item["paper"]
+            lex_pts = compute_query_relevance(q, paper)
+            rel_pts = max(0.0, 20.0 - idx * 0.5)
+            cites = int(paper.get("cited_by_count") or 0)
+            return (lex_pts, rel_pts, cites)
+
+        enriched = [
+            item for _, item in sorted(enumerate(enriched), key=_relevance_score, reverse=True)
         ]
 
     displayed = enriched[local_offset:local_offset + per_page]
@@ -1201,10 +1214,11 @@ def directory_papers_api(
     work_type: str = Query(""),
     min_citations: Optional[int] = Query(None),
     scopus_active: bool = Query(False),
-    sort_by: str = Query("citations"),
+    sort_by: Optional[str] = Query(None),
     page: int = Query(1, ge=1, le=50),
     per_page: int = Query(12, ge=1, le=25),
 ):
+    resolved_sort = sort_by if sort_by else ("relevance" if q.strip() else "citations")
     return {
         "success": True,
         **search_public_papers(
@@ -1218,7 +1232,7 @@ def directory_papers_api(
             work_type=work_type,
             min_citations=min_citations,
             scopus_active_only=scopus_active,
-            sort_by=sort_by,
+            sort_by=resolved_sort,
             page=page,
             per_page=per_page,
         ),
@@ -1247,36 +1261,49 @@ def directory_conferences_api(
     return {"success": True, **get_conferences_directory(query=q, rank=rank, page=page, per_page=per_page)}
 
 
+def _parse_optional_int(value: Optional[str]) -> Optional[int]:
+    if value is None:
+        return None
+    stripped = str(value).strip()
+    if not stripped:
+        return None
+    try:
+        return int(stripped)
+    except ValueError:
+        return None
+
+
 @app.get("/papers", response_class=HTMLResponse)
 def public_papers_directory(
     request: Request,
     q: str = Query(""),
     topic: str = Query(""),
-    year_from: Optional[int] = Query(None),
-    year_to: Optional[int] = Query(None),
+    year_from: Optional[str] = Query(None),
+    year_to: Optional[str] = Query(None),
     quartile: str = Query(""),
     core_rank: str = Query(""),
     oa: bool = Query(False),
     work_type: str = Query(""),
-    min_citations: Optional[int] = Query(None),
+    min_citations: Optional[str] = Query(None),
     scopus_active: bool = Query(False),
-    sort_by: str = Query("citations"),
+    sort_by: Optional[str] = Query(None),
     page: int = Query(1, ge=1, le=50),
 ):
+    resolved_sort = sort_by if sort_by else ("relevance" if q.strip() else "citations")
     return HTMLResponse(
         render_papers_directory_html(
             str(request.base_url),
             query=q,
             topic=topic,
-            year_from=year_from,
-            year_to=year_to,
+            year_from=_parse_optional_int(year_from),
+            year_to=_parse_optional_int(year_to),
             quartile=quartile,
             core_rank=core_rank,
             open_access_only=oa,
             work_type=work_type,
-            min_citations=min_citations,
+            min_citations=_parse_optional_int(min_citations),
             scopus_active_only=scopus_active,
-            sort_by=sort_by,
+            sort_by=resolved_sort,
             page=page,
         )
     )
